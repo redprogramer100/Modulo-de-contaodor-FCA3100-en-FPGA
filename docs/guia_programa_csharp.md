@@ -13,6 +13,7 @@ Lista para quien desarrolla la aplicación. Los cambios más nuevos van primero.
 | Fecha | Versión | Cambio | Qué hay que cambiar en C# |
 |---|---|---|---|
 | 2026-12-23 | v1.3 | Fuentes por defecto: **CH1 = 1 (BNC1, 5 V)** y **CH2 = 3 (BNC2, 5 V)**. Antes eran 0 y 2 (rutas de 3,3 V). Valen al encender, con `*RST` y en los modos manual y automático. El programa se grabó en la memoria EPCS, así que la placa arranca sola con esto. | El `CH:SRC 1 1` / `CH:SRC 2 3` del arranque ya **no es obligatorio**: se puede dejar, porque no hace daño. Si el programa mostraba como fuentes iniciales 0 y 2, o las usaba como valor por defecto en la interfaz, cambiarlas a 1 y 3. Después de `*RST`, `CH? 1` responde `CH1 SRC=1 ...` y `CH? 2` responde `CH2 SRC=3 ...`. Los comandos y los formatos de respuesta **no cambian** (`*IDN?` sigue diciendo `1.0`). |
+| 2026-12-24 | v1.3 (solo la guía) | Se documenta el filtro de ruido `CH:FILT` (§3.5), con el valor recomendado de 20 (200 ns) para los BNC con ruido. | Enviar `CH:FILT 1 20` y `CH:FILT 2 20` al conectar y después de `*RST`, porque el filtro no se guarda. Agregar el control "Filtro de ruido" por canal en la interfaz. |
 | 2026-12-22 | v1.2 | LCD 1602 por I2C, que muestra el estado en los modos manual y automático. | Nada. El protocolo no cambia. |
 
 ---
@@ -149,6 +150,57 @@ Por defecto (**desde la v1.3**): **CH1 = 1 (BNC1, 5 V)**, **CH2 = 3 (BNC2, 5 V)*
 configuración al encender, tras el reset largo y tras `*RST`, en modo manual y en modo automático. Con los BNC a 5 V el
 programa **ya no necesita** enviar `CH:SRC` al arrancar. `CH:SRC` solo hace falta para usar otra entrada, y esa elección
 se pierde al apagar la placa o con `*RST`.
+
+### 3.5 Filtro de ruido (`CH:FILT`): cómo activarlo desde el programa
+
+Cada canal tiene un **filtro digital**. Un cambio de nivel en la entrada solo se acepta si dura `n` ciclos
+seguidos de 10 ns. Los picos de ruido más cortos que `n × 10 ns` se ignoran y no se cuentan. Es el equivalente al
+"filtro de ruido" de un contador comercial. Análisis de la señal real: `docs/analisis_senal_entrada.md`.
+
+**Cosas importantes para el programa:**
+
+- **Viene apagado** (`FILT=0`). **No se guarda**: se pierde al apagar la placa, con el reset largo y con `*RST`. Por
+  eso el programa tiene que **enviarlo cada vez que se conecta**, y otra vez después de cada `*RST`.
+- Se configura **por canal**: `CH:FILT 1 20` afecta solo a CH1.
+- También funciona con el selector en **modo manual** (solo `START`, `GATE`, `STOP` y `CLR` dan `ERR 3`).
+- Mejor cambiarlo **antes** de empezar una medición, no durante una compuerta.
+- Cambiarlo descarta la ventana de frecuencia en curso. El siguiente `FREQ?` válido llega después de 1 a 2
+  ventanas de `FREQ:GATE`.
+- Para comprobarlo: `CH? 1` responde `CH1 SRC=1 EDGE=R FILT=20`.
+
+**Qué valor usar:**
+
+| `CH:FILT` | Ignora picos de menos de | Frecuencia máxima que deja pasar (ciclo de 50 %) | Uso |
+|---|---|---|---|
+| 0 | — (apagado) | ~50 MHz | señal limpia de alta frecuencia |
+| 10 | 100 ns | ~5 MHz | ruido leve |
+| **20** | **200 ns** | **~2,5 MHz** | **recomendado para los pulsos de los BNC (kHz) con ruido** |
+| 100 | 1 µs | ~500 kHz | ruido fuerte, señal lenta |
+| 255 | 2,55 µs | ~196 kHz | máximo |
+
+La regla: el filtro tiene que ser **más corto que el pulso más angosto** de la señal. Si no, se pierden pulsos.
+Frecuencia máxima ≈ 1 / (2 × n × 10 ns).
+
+**Código C#** (con la clase `ContadorIbmetro` del §7):
+
+```csharp
+// Al conectar (y después de cada *RST): filtro de 200 ns en los dos BNC
+await c.OrdenAsync("CH:FILT 1 20");
+await c.OrdenAsync("CH:FILT 2 20");
+
+// Comprobar que quedó aplicado
+var cfg = RxCfg.Match((await c.EnviarAsync("CH? 1"))[0]);
+int filt = int.Parse(cfg.Groups[4].Value);              // 20
+
+// Convertir entre el valor del comando y lo que se muestra al usuario
+static double FiltroNs(int n)      => n * 10.0;                          // 20 -> 200 ns
+static double FrecMaxHz(int n)     => n == 0 ? 50e6 : 1.0 / (2 * n * 10e-9); // 20 -> 2,5 MHz
+static int    NDesdeNs(double ns)  => Math.Clamp((int)Math.Round(ns / 10.0), 0, 255);
+```
+
+**En la interfaz:** por cada canal, un control "Filtro de ruido" (por ejemplo, un `NumericUpDown` de 0 a 2550 ns en
+pasos de 10, o una lista con Apagado / 100 ns / 200 ns / 1 µs). Al lado, la **frecuencia máxima** que permite ese
+valor. Hay que guardar la elección en la configuración del programa y reenviarla al reconectar.
 
 ---
 
@@ -362,7 +414,8 @@ Console.WriteLine($"T={r.Segundos} s  C1={r.Conteos[0]}  C2={r.Conteos[1]}");
 ## 8. Ideas para el programa interactivo
 
 - **Panel de conexión**: lista de puertos (filtrando VID 0403/PID 6001 y sin COM11) y comprobación con `*IDN?`.
-- **Configuración de canales**: fuente, flanco y filtro de cada canal. Al conectar, se leen con `CH? n`.
+- **Configuración de canales**: fuente, flanco y filtro de ruido de cada canal (ver §3.5). Al conectar, se leen con `CH? n`
+  y se reenvían los valores guardados en el programa (por ejemplo `CH:FILT 1 20`).
 - **Conteo en vivo**: un temporizador cada 200–500 ms envía `COUNT?` y muestra los 4 conteos y el tiempo.
   No hay que bajar de unos 100 ms por consulta.
 - **Compuerta**: campo de duración, casillas de canales, barra de progreso con `REST` de `STAT?`
