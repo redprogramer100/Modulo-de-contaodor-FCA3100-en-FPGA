@@ -198,3 +198,12 @@ Pendiente: RTL, simulación, Quartus, documentación LaTeX.
   veces y el blank-check falló después de borrar. La lectura del EPCS por AS no es fiable en este estado. La EPCS
   puede haber quedado borrada o a medias. Se generó `quartus/output_files/contador_ibmetro.jic` para grabar por
   JTAG (indirecto, con el SFL) si la grabación por AS sigue fallando.
+
+## 2026-12-24 — Repositorio en GitHub y análisis del ruido de entrada
+
+- El proyecto se subió a github.com/redprogramer100/Modulo-de-contaodor-FCA3100-en-FPGA (rama `main`), con un README
+  con diagramas Mermaid. No se subieron los manuales de terceros (PDF), el zip del esquemático, `db/` ni los reportes.
+- Capturas del osciloscopio (`imagenes/`): pulsos de 0 a 5,5 V de 1,08 a 1,17 kHz, con picos en el nivel alto (hasta
+  6,56 V) y un subpico de −0,64 V. Conclusión (`docs/analisis_senal_entrada.md`): el ruido no produce cuentas
+  (la relación B/R es de 2,0). No hace falta un filtro nuevo, basta con `CH:FILT n 20`. Queda pendiente la prueba con
+  los 2 canales en la misma fuente y filtros distintos.
