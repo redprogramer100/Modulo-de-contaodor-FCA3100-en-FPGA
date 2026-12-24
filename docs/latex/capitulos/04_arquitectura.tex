@@ -1,0 +1,893 @@
+\chapter{Arquitectura RTL}
+\label{cap:arquitectura}
+
+Este capítulo describe el diseño en Verilog de la carpeta \sig{rtl/}, tal como quedó después de la
+versión~1.2 de la especificación~\cite{especificacion}: la versión~1.1 (cuatro canales y reducción
+de área), los cambios tras la prueba en la placa (§11.8) y la pantalla LCD 1602 por
+I\textsuperscript{2}C (§11.9). La descripción de cada módulo sale de su
+encabezado y de su código; las cifras de área y de tiempo salen de los informes de
+Quartus~II~13.0~\cite{quartus_informes} y de la bitácora del proyecto~\cite{seguimiento}.
+
+\section{Visión general y jerarquía}
+
+La figura~\ref{fig:bloques} muestra la jerarquía de módulos. El \emph{top} (\sig{contador_top})
+contiene el PLL, el generador de reinicio, el núcleo de medición (todo lo que mide), el intérprete
+UART (protocolo del capítulo~\ref{cap:protocolo}), el manejador de los LED y, desde la
+versión~1.2, el manejador del LCD (\sig{lcd_estado}, sección~\ref{sec:lcd}). Todo funciona con el
+mismo reloj de \SI{100}{\mega\hertz}; las únicas señales asíncronas son las entradas físicas, que
+pasan por sincronizadores de dos flip-flops (sección~\ref{sec:metaestabilidad}). El núcleo y el
+intérprete se comunican con órdenes de un ciclo, buses de configuración y un puerto de lectura
+multiplexado (sección~\ref{sec:puerto_lectura}).
+
+\begin{figure}[htbp]
+  \centering
+  \resizebox{\textwidth}{!}{%
+  \begin{tikzpicture}[
+      font=\small,
+      blq/.style={draw, rounded corners=2pt, fill=white, align=center,
+                  minimum height=0.9cm, inner sep=3pt},
+      mult/.style={blq, double copy shadow={shadow xshift=2pt, shadow yshift=-2pt}},
+      mem/.style={draw, fill=yellow!15, align=center, inner sep=3pt, minimum height=0.7cm},
+      grupo/.style={draw, dashed, rounded corners=4pt, inner sep=8pt},
+      flecha/.style={-{Stealth[length=2mm]}, thick},
+      bus/.style={-{Stealth[length=2mm]}, line width=1.4pt},
+      etq/.style={font=\scriptsize, fill=white, inner sep=1pt}]
+
+    % --- Reloj y reinicio
+    \node[blq, fill=gray!10] (pll) {\sig{pll_sys}\\ 50 $\to$ 100 MHz};
+    \node[blq, fill=gray!10, right=1.2cm of pll] (rst) {\sig{reset_sys}\\ locked, RESET 2 s};
+
+    % --- Núcleo de medición
+    \node[mult, fill=blue!8, below=2.4cm of pll, xshift=-1.2cm] (ent)
+      {\sig{entrada_canal} $\times 4$\\ mux 12:1, sinc.\ 2FF,\\ filtro $N$, flanco R/F/B};
+    \node[mult, fill=blue!8, right=1.5cm of ent, yshift=0.9cm] (cnt)
+      {\sig{canal_contador} $\times 4$\\ 40 b + sombra (\sig{snap})};
+    \node[mult, fill=blue!8, right=2.3cm of ent, yshift=-1.3cm] (frq)
+      {\sig{medidor_frec} $\times 4$\\ recíproco: $N$, $M$\\ (cadena de desplazamiento)};
+    \node[mem, right=0.5cm of cnt] (finram) {RAM de finales\\ M4K, 8$\times$40};
+    \node[mem, right=0.5cm of frq] (frqram) {RAM de $N$/$M$\\ M4K, 16$\times$32};
+    \node[blq, fill=blue!8, below=0.9cm of frq] (tmp)
+      {\sig{temporizador_gate}\\ retardo, compuerta ms,\\ aviso, $t$ 48 b};
+    \node[blq, fill=blue!8, left=1.0cm of tmp] (ctl)
+      {\sig{control_conteo}\\ IDLE/ARM/CONT/FIN};
+    \node[blq, fill=blue!8, below=0.9cm of ctl] (btn)
+      {\sig{botones}\\ antirrebote 20 ms};
+    \node[blq, fill=blue!15, right=0.5cm of frqram, yshift=1.1cm] (rdp)
+      {puerto de lectura\\ \sig{rd_canal}, \sig{rd_campo}\\ $\to$ \sig{rd_dato} (RD\_LAT = 2)};
+
+    \begin{scope}[on background layer]
+      \node[grupo, fill=blue!3, fit=(ent)(cnt)(frq)(tmp)(ctl)(btn)(finram)(frqram)(rdp),
+            label={[font=\small\bfseries]above:\sig{nucleo_medicion}}] (nuc) {};
+    \end{scope}
+
+    % --- Intérprete UART
+    \node[blq, fill=green!8, right=3.6cm of rdp, yshift=1.9cm] (rx)
+      {\sig{uart_rx}\\ 16$\times$, voto mayoritario};
+    \node[blq, fill=green!8, below=0.5cm of rx] (frx) {FIFO RX 512 B (M4K)};
+    \node[blq, fill=green!8, below=0.5cm of frx] (par)
+      {analizador en flujo\\ (hash 24 b, tabla M4K)};
+    \node[blq, fill=green!8, below=0.5cm of par] (imp)
+      {ejecutor: microprograma\\ y ROM de textos (M4K)};
+    \node[blq, fill=green!8, right=0.5cm of imp, yshift=0.5cm] (mdv)
+      {\sig{mul_div_seq}\\ 1 bit/ciclo};
+    \node[blq, fill=green!8, right=0.5cm of imp, yshift=-0.8cm] (bcd)
+      {\sig{bin2bcd_seq}\\ 16 dígitos};
+    \node[blq, fill=green!8, below=0.5cm of imp] (fifo)
+      {\sig{fifo_tx} 512 B (M4K)};
+    \node[blq, fill=green!8, below=0.5cm of fifo] (tx) {\sig{uart_tx}};
+
+    \begin{scope}[on background layer]
+      \node[grupo, fill=green!3, fit=(rx)(frx)(par)(imp)(mdv)(bcd)(fifo)(tx),
+            label={[font=\small\bfseries]above:\sig{interprete_uart}}] (int) {};
+    \end{scope}
+
+    % --- LED
+    \node[blq, fill=orange!12, below=1.0cm of btn, xshift=3.2cm] (led)
+      {\sig{leds_estado}\\ patrones de LED};
+
+    % --- LCD
+    \node[blq, fill=red!8, below=2.0cm of int.south east, anchor=north east] (lcd)
+      {\sig{lcd_estado}\\ BCD 48 b, HD44780 4 b,\\ maestro I\textsuperscript{2}C 100 kHz};
+
+    % --- Puertos externos
+    \node[left=1.0cm of ent, align=right, font=\small] (pins) {\sig{in_i[11:0]}\\ (BNC, RJ3, RJ4)};
+    \node[left=1.0cm of btn, align=right, font=\small] (pbtn) {selector,\\ INICIO, FINAL,\\ RESET};
+    \node[right=0.8cm of rx, align=left, font=\small] (prx) {RX PC (30)\\ (ESP32 31: sin uso)};
+    \node[right=0.8cm of tx, align=left, font=\small] (ptx) {TX PC (24)\\ (ESP32 28: Z)};
+    \node[below=0.6cm of lcd, align=center, font=\small] (plcd) {SDA (44), SCL (47), colector abierto};
+    \node[below=0.8cm of led, font=\small] (pled) {LED activos en bajo (65 en alta impedancia)};
+    \node[left=1.0cm of pll, font=\small] (osc) {oscilador 50 MHz (17)};
+
+    % --- Conexiones
+    \draw[flecha] (osc) -- (pll);
+    \draw[flecha] (pll) -- node[etq, above]{locked} (rst);
+    \draw[bus] (pins) -- (ent);
+    \draw[flecha] (pbtn) -- (btn);
+    \draw[bus] (ent.east) -- ++(0.75,0) |- (cnt.west);
+    \draw[bus] (ent.east) -- ++(0.75,0) |- node[etq, pos=0.75, below]{\sig{pulso}} (frq.west);
+    \draw[bus] (cnt) -- (finram);
+    \draw[bus] (frq) -- (frqram);
+    \draw[flecha] (btn) -- (ctl);
+    \draw[flecha] (ctl) -- (tmp);
+    \draw[flecha] (ctl.north) -- ++(0,0.5) -| node[etq, pos=0.2, above]{habilitar} ($(cnt.south west)+(0.35,0)$);
+    \draw[bus] (finram.east) -| (rdp.north);
+    \draw[bus] (frqram.east) -| (rdp.south);
+
+    \draw[flecha] (prx) -- (rx);
+    \draw[flecha] (rx) -- (frx);
+    \draw[flecha] (frx) -- (par);
+    \draw[flecha] (par) -- (imp);
+    \draw[flecha] (imp) -- (fifo);
+    \draw[flecha] (imp.east) -- (mdv.west);
+    \draw[flecha] (mdv) -- (bcd);
+    \draw[flecha] (fifo) -- (tx);
+    \draw[flecha] (tx) -- (ptx);
+
+    \coordinate (ida) at (frx.west);
+    \draw[bus] (ida -| int.west) -- node[etq, above, align=center]{\sig{cmd_*}, \sig{snap}, config.,\\ \sig{rd_canal}, \sig{rd_campo}} (ida -| nuc.east);
+    \draw[bus] (rdp.east) -- node[etq, below=2pt, align=center]{\sig{rd_dato}, \sig{t_snap}, \sig{t_fin},\\ \sig{frq_ok}, estado,\\ \sig{evt_*}, alarmas} (rdp.east -| int.west);
+
+    \draw[flecha] (nuc.south -| led) -- node[etq, right]{estado, alarmas} (led);
+    \draw[flecha] (int.south) |- node[etq, pos=0.75, below]{\sig{alm_uart}, actividad} (led.east);
+    \draw[flecha] (led) -- (pled);
+    \draw[flecha, <->] (lcd) -- (plcd);
+    \draw[flecha] ($(lcd.north east)+(-0.6,2.0)$) -- node[etq, right, pos=0.3]{\sig{ocupado}} ($(lcd.north east)+(-0.6,0)$);
+    \draw[bus, {Stealth[length=2mm]}-{Stealth[length=2mm]}] ($(nuc.south east)+(-0.6,0)$) |- node[etq, pos=0.7, below, align=center]{\sig{lcd_snap}, \sig{rd_canal}, \sig{rd_campo} (mux) $\rightarrow$\\ $\leftarrow$ \sig{rd_dato}, \sig{t_snap}, estado, modo, máscara} (lcd.west);
+  \end{tikzpicture}}
+  \caption[Diagrama de bloques de la arquitectura]{Diagrama de bloques de la arquitectura
+    (especificación, §5 y §11) con \sig{NUM_CH} igual a 4. Todos los bloques usan el reloj de
+    \SI{100}{\mega\hertz}; \sig{snap} es el OR del que genera el intérprete al recibir el fin de
+    línea de cualquier comando y del que pide el LCD (\sig{lcd_snap}) solo con \sig{ocupado} en 0.
+    Las memorias en amarillo son bloques M4K. Los pines del ESP32 no se usan en la versión~1.2.}
+  \label{fig:bloques}
+\end{figure}
+
+La tabla~\ref{tab:modulos} resume la función de cada módulo y los elementos lógicos (LE) que
+ocupa en la compilación final, según el informe del ajustador~\cite{quartus_informes}.
+
+\begin{table}[htbp]
+  \centering
+  \caption[Módulos RTL, función y elementos lógicos]{Módulos RTL, función y elementos lógicos
+    (LE) en la compilación de la versión~1.2~\cite{quartus_informes}. En los módulos repetidos se
+    da el valor por instancia.}
+  \label{tab:modulos}
+  \small
+  \begin{tabularx}{\textwidth}{@{}lXr@{}}
+    \toprule
+    Módulo & Función & LE \\
+    \midrule
+    \sig{contador_top} & Nivel superior; deriva \sig{T_MUL10} y \sig{F_MUL10} de \sig{CLK_HZ}; OR de los \sig{snap} y multiplexor del puerto de lectura & 4270 \\
+    \quad\sig{pll_sys} & PLL \sig{altpll}, de \SI{50}{\mega\hertz} a \SI{100}{\mega\hertz}; en simulación (\sig{SIMULACION}) pasa el reloj directo & 0 \\
+    \quad\sig{reset_sys} & Reinicio síncrono a partir de \sig{locked} y de la pulsación larga de RESET & 67 \\
+    \quad\sig{nucleo_medicion} & Todo lo que mide; RAM de finales y de $N$/$M$; puerto de lectura; alarmas & 1943 \\
+    \qquad\sig{entrada_canal} & Multiplexor de fuente 12:1, sincronizador 2FF, filtro de $N$ muestras, detector de flanco & 27--28 \\
+    \qquad\sig{canal_contador} & Contador de 40~bits, registro sombra (\sig{snap}), desborde & 121--123 \\
+    \qquad\sig{medidor_frec} & Conteo recíproco: $N$ periodos y $M$ ciclos de reloj por ventana & 102--121 \\
+    \qquad\sig{temporizador_gate} & Preescalador de \SI{1}{\milli\second}, retardo, compuerta exacta, aviso, tiempo de 48~bits & 389 \\
+    \qquad\sig{control_conteo} & Máquina de estados IDLE/ARM/CONT/FIN & 60 \\
+    \qquad\sig{botones} & Sincronizador, antirrebote de \SI{20}{\milli\second} y flancos de selector y pulsadores & 73 \\
+    \quad\sig{interprete_uart} & Protocolo: FIFO, analizador, ejecutor, microprograma, ROM de textos; salida \sig{ocupado} & 1873 \\
+    \qquad\sig{uart_rx} / \sig{uart_tx} & Receptor $16\times$ con voto mayoritario / transmisor 8N1 & 71 / 38 \\
+    \qquad\sig{fifo_tx} (RX y TX) & FIFO de 512~B en una M4K & 38 / 39 \\
+    \qquad\sig{mul_div_seq} & $Q = (A\cdot 10^{n} + D/2)/D$, un bit por ciclo & 522 \\
+    \qquad\sig{bin2bcd_seq} & Binario de 64~bits a 16 dígitos BCD, un dígito por ciclo & 136 \\
+    \quad\sig{leds_estado} & Patrones de encendido y parpadeo de los LED & 46 \\
+    \quad\sig{lcd_estado} & LCD 1602: secuenciador del HD44780, conversión binario a BCD de 48~bits, arbitraje del \sig{snap} (sección~\ref{sec:lcd}) & 495 \\
+    \qquad\sig{lcd_i2c} & Maestro I\textsuperscript{2}C de escritura, unos \SI{100}{\kilo\hertz}, colector abierto & 67 \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\subsection{Parámetros}
+
+Los parámetros se fijan en \sig{contador_top} y se propagan a los submódulos:
+
+\begin{itemize}
+  \item \sig{CLK_HZ} (\num{100000000}): frecuencia del reloj del sistema. Debe ser una potencia
+    de 10 (§11.7)~\cite{especificacion}; de ella el \emph{top} deriva
+    $\sig{T_MUL10} = 9 - \log_{10} \sig{CLK_HZ}$ (tiempo en nanosegundos,
+    $T[\si{\nano\second}] = t\cdot 10^{\sig{T_MUL10}}$) y
+    $\sig{F_MUL10} = \log_{10} \sig{CLK_HZ} + 3$ (frecuencia en milihercios,
+    $f[\si{\milli\hertz}] = N\cdot 10^{\sig{F_MUL10}}/M$). Con \SI{100}{\mega\hertz} valen 1 y 11.
+    Si \sig{CLK_HZ} no es potencia de 10, la elaboración falla a propósito al instanciar un módulo
+    inexistente (\sig{ERROR_CLK_HZ_NO_ES_POTENCIA_DE_10}). Así los bancos de prueba pueden usar
+    \SI{1}{\mega\hertz} sin tocar el intérprete.
+  \item \sig{NUM_CH} (4): número de canales lógicos, de 1 a 8. Las máscaras y \sig{frq_ok}
+    conservan 8~bits, con los bits de canales inexistentes en 0.
+  \item \sig{BAUD} (115200), \sig{SEL_MANUAL_NIVEL} (0), \sig{DEB_MS} (20), \sig{LARGO_MS}
+    (2000) y \sig{LAMP_MS} (300).
+  \item \sig{RD_LAT} (2 en el \emph{top}): latencia del puerto de lectura del núcleo.
+  \item \sig{USAR_LED_AUTO} (0) y \sig{USAR_ESP32} (0), agregados tras la prueba en la placa
+    (§11.8): con 0, el pin~65 del LED AUTOMÁTICO y la TX hacia el ESP32 (pin~28) quedan en alta
+    impedancia, y la RX usa solo la línea de la PC. Los bancos de prueba instancian ambos en 1
+    para seguir verificando esa lógica (sección~\ref{sec:placa_cambios}).
+  \item \sig{USAR_LCD} (1) y \sig{LCD_ADDR} (\texttt{7'h27}), agregados en la versión~1.2
+    (§11.9): con \sig{USAR_LCD} igual a 0 no se genera \sig{lcd_estado} y los pines 44 y 47
+    quedan en alta impedancia.
+\end{itemize}
+
+%----------------------------------------------------------------------------------------------
+\section{Núcleo de medición}
+\label{sec:nucleo}
+
+\sig{nucleo_medicion} instancia \sig{NUM_CH} canales, cada uno con su \sig{entrada_canal}, su
+\sig{canal_contador} y su \sig{medidor_frec}, y un único temporizador y un único control. Por eso
+la compuerta se abre y se cierra en el mismo ciclo en todos los canales, y \sig{snap} copia todos
+los canales y el tiempo en el mismo flanco.
+
+\subsection{Entrada de canal}
+
+\sig{entrada_canal} encadena cuatro etapas:
+\begin{enumerate}
+  \item \textbf{Multiplexor de fuente} 12:1, controlado por \sig{cfg_src} (índices 12 a 15 dan 0).
+    Está \emph{antes} del sincronizador, de modo que cada canal tiene un solo par de flip-flops
+    de sincronización.
+  \item \textbf{Sincronizador} de dos flip-flops (\sig{s1}, \sig{s2}) con el atributo
+    \sig{synthesis preserve}.
+  \item \textbf{Filtro} de $N$ muestras iguales (\sig{cfg_filt}, 0 = sin filtro;
+    sección~\ref{sec:filtro}). Es un contador descendente de 8~bits que se recarga con $N$
+    mientras la entrada coincide con el nivel filtrado; el nivel cambia cuando la entrada lleva
+    $N$ muestras seguidas distintas. La comparación \sig{cfg_filt == 0} se registra, porque la
+    configuración es estática.
+  \item \textbf{Detector de flanco}: \sig{prev} guarda el nivel anterior y \sig{pulso},
+    registrado, vale 1 durante un ciclo por cada flanco válido según \sig{cfg_edge} (01 subida,
+    10 bajada, 11 ambos, 00 apagado). Registrar \sig{pulso} corta el camino desde \sig{s2} hasta
+    los contadores, que tenía un abanico de salida de unas 140 cargas.
+\end{enumerate}
+
+Sin filtro, la entrada cambia antes del flanco de reloj~1, \sig{s2} cambia tras el flanco~2,
+\sig{pulso} vale 1 tras el flanco~3 y el contador suma en el flanco~4
+(figura~\ref{fig:cronograma}). Con filtro, la latencia crece en $N$ ciclos. Es igual en todos los
+canales con la misma configuración, así que no afecta a la coherencia.
+
+\subsection{Contador de canal y registro sombra}
+
+\sig{canal_contador} es un contador de 40~bits. Suma uno cuando llegan a la vez \sig{pulso} y
+\sig{en} (compuerta abierta y canal dentro de la máscara), y se pone en cero con \sig{clr}, que el
+núcleo activa con el reinicio, con \cmd{CLR}, al armar y al abrir la compuerta. Por eso los
+canales que no están en la máscara de la medición informan 0: se borran al abrir y nunca se
+habilitan (especificación~v1.1, §11.1)~\cite{especificacion}. Con \sig{snap}, el valor del
+contador al inicio del ciclo se copia a \sig{cnt_snap}; todos los canales reciben el mismo
+\sig{snap}.
+
+Dos detalles reducen el área a un LE por bit: el acarreo de salida se guarda en el registro
+\sig{ovf} (un pulso de desborde, que alimenta la alarma~0) y \sig{cnt_snap} no tiene reinicio. El
+valor final no se guarda en el canal: al cerrar la compuerta el contador queda quieto y el núcleo
+lo copia a una RAM (sección~\ref{sec:finales}).
+
+\subsection{Medidor de frecuencia recíproco}
+
+Cada \sig{medidor_frec} recibe el \sig{pulso} del canal y una marca de tiempo global \sig{ts},
+un contador libre de 32~bits común a todos los canales. Dentro de la ventana:
+\begin{itemize}
+  \item en el primer flanco guarda $t_0 = \sig{ts}$ y marca \sig{hay};
+  \item en cada flanco posterior hace $N \leftarrow N + 1$ y $M \leftarrow \sig{ts} - t_0$
+    (resta módulo $2^{32}$) y marca \sig{dos}.
+\end{itemize}
+Al terminar la ventana, $N$ es el número de periodos completos y $M$ el número de ciclos entre el
+primer y el último flanco, y $f = N f_\text{clk}/M$ (ecuación~\eqref{eq:reciproca}).
+
+El cierre es común a todos los canales. La ventana global dura \cmd{FREQ:GATE} tics de
+\SI{1}{\milli\second}. En el tic de fin de ventana (\sig{win_tick}) todos los medidores dejan de
+aceptar flancos en el mismo ciclo (\sig{congela}) y \sig{frq_ok} toma los bits \sig{dos}. Después,
+en lugar de un multiplexor ancho, los $N$ y $M$ de los canales se desplazan por una cadena hacia el
+canal~0, que se escribe en una RAM M4K de $16\times 32$~bits (dirección \{canal, $N$/$M$\}), a
+razón de dos ciclos por canal. Al terminar la copia todos los canales abren la ventana nueva en
+el mismo ciclo; el tiempo muerto es de $2\,\sig{NUM_CH} + 1 = 9$ ciclos por ventana.
+
+Un cambio de \cmd{FREQ:GATE} o de la configuración de un canal se detecta con un solo comparador
+entre los buses de configuración y una copia registrada de ellos (pulso \sig{cfg_cambio}). Ese
+pulso descarta la ventana en curso en todos los canales sin tocar los $N$/$M$ guardados ni
+\sig{frq_ok}, y arranca una ventana de \cmd{FREQ:GATE}${}+1$ tics (§11.6)~\cite{especificacion}.
+
+\subsection{Temporizador de compuerta}
+
+\sig{temporizador_gate} contiene:
+\begin{itemize}
+  \item un \textbf{preescalador de \SI{1}{\milli\second}} de $P = \sig{CLK_HZ}/1000$ ciclos que
+    se pone en cero en el ciclo de armar y en el de abrir. Su tic (\sig{tick_1ms}) se comparte con
+    los pulsadores, la ventana de frecuencia y los LED, donde un salto de menos de
+    \SI{1}{\milli\second} no importa;
+  \item un \textbf{único contador descendente} \sig{rest}, en milisegundos, que sirve para el
+    retardo (fase ARM) y para la compuerta temporizada. Las únicas comparaciones anchas son
+    $\sig{rest} \le \sig{warn_ms}$ (aviso) y $\sig{rest} = 1$ (fin), ambas registradas;
+  \item el \textbf{tiempo transcurrido} \sig{t}, de 48~bits, que cuenta los ciclos con la
+    compuerta abierta y se copia a \sig{t_snap} con \sig{snap} y a \sig{t_fin} al cerrar.
+\end{itemize}
+
+Si la orden \sig{abrir} llega en el ciclo $k$, la compuerta (\sig{gate_en}) vale 1 desde $k+1$ y
+la señal \sig{gate_listo} se activa en el ciclo $k + g\,P$, el último con la compuerta abierta. La
+compuerta dura, por lo tanto, exactamente $g\,P$ ciclos para una orden \cmd{GATE <g>}. El aviso
+(\sig{evt_warn}) sale una vez por medición, en el primer ciclo con $\sig{rest} \le
+\sig{warn_ms}$; si \sig{warn_ms} es mayor o igual que la duración, sale al abrir. El valor
+\sig{rest_ms_snap} da los milisegundos que faltan para terminar la fase en curso: en ARM, el
+retardo restante; en un conteo libre o en reposo, 0. La figura~\ref{fig:cron_compuerta} muestra la
+apertura y el cierre.
+
+\begin{figure}[htbp]
+  \centering
+  \begin{tikztimingtable}[timing/slope=0.1, timing/coldist=2pt, xscale=0.95, yscale=1.0,
+      timing/d/text/.style={font=\scriptsize}]
+    \sig{clk}        & L H L H L H L H L H L H L H L H \\
+    \sig{cmd_gate}   & 1L 2H 13L \\
+    \sig{estado}     & 3D{IDLE} 13D{CONT} \\
+    \sig{abrir}      & 3L 2H 11L \\
+    \sig{gate_en}    & 5L 11H \\
+    \sig{t}          & 7D{0} 2D{1} 2D{2} 2D{3} 3D{\dots} \\
+    \extracode
+      \begin{pgfonlayer}{background}
+        \vertlines[black!25,dashed]{1,3,5,7,9,11,13,15}
+      \end{pgfonlayer}
+  \end{tikztimingtable}
+
+  \vspace{1em}
+  \begin{tikztimingtable}[timing/slope=0.1, timing/coldist=2pt, xscale=0.95, yscale=1.0,
+      timing/d/text/.style={font=\scriptsize}]
+    \sig{clk}        & L H L H L H L H L H L H L H L H L H L H \\
+    \sig{gate_listo}, \sig{cerrar} & 3L 2H 15L \\
+    \sig{gate_en}    & 5H 15L \\
+    \sig{estado}     & 5D{CONT} 15D{FIN} \\
+    \sig{t}          & 5D{$K{-}1$} 15D{$K$} \\
+    \sig{fin_p}      & 5L 2H 13L \\
+    \sig{t_fin}      & 7D{} 13D{$K$} \\
+    copia a la RAM   & 7L 2D{C1} 2D{C2} 2D{C3} 2D{C4} 5L \\
+    \sig{evt_fin}    & 17L 2H 1L \\
+    \extracode
+      \begin{pgfonlayer}{background}
+        \vertlines[black!25,dashed]{1,3,5,7,9,11,13,15,17,19}
+      \end{pgfonlayer}
+  \end{tikztimingtable}
+  \caption[Cronograma de apertura y cierre de la compuerta]{Cronograma de la compuerta. Arriba:
+    la orden \sig{cmd_gate} se acepta en un ciclo, el estado pasa a CONT, \sig{abrir} sale
+    registrada un ciclo después y la compuerta (\sig{gate_en}) se abre en el flanco siguiente.
+    Abajo: en el último ciclo de la compuerta (\sig{gate_listo}) la máquina de estados cierra;
+    \sig{gate_en} cae, el tiempo queda en $K = g\,P$ ciclos, \sig{t_fin} lo copia con \sig{fin_p}
+    y los cuatro contadores, ya quietos, se copian a la RAM de finales, uno por ciclo. Al terminar
+    la copia sale \sig{evt_fin}, unos 7~ciclos después del cierre.}
+  \label{fig:cron_compuerta}
+\end{figure}
+
+\subsection{Control de conteo}
+\label{sec:control}
+
+\sig{control_conteo} es la máquina de estados de la figura~\ref{fig:fsm}. Recibe las órdenes del
+intérprete (\sig{cmd_start}, \sig{cmd_gate}, \sig{cmd_stop}, \sig{cmd_clr}), los pulsos de los
+pulsadores y los avisos del temporizador (\sig{dly_listo}, \sig{gate_listo}). Sus reglas
+son~\cite{especificacion}:
+\begin{itemize}
+  \item En modo manual se ignoran las órdenes de la UART (el intérprete ya respondió
+    \cmd{ERR 3}); INICIO arranca con la máscara vigente, por tiempo si \cmd{GATE:MAN} es mayor
+    que 0 y libre si es 0; FINAL detiene. RESET corto equivale a \cmd{CLR} en ambos modos.
+  \item En ARM o CONT, \cmd{START} y \cmd{GATE} se ignoran (el intérprete respondió
+    \cmd{ERR 4}).
+  \item La prioridad en un mismo ciclo es \cmd{CLR} $>$ \cmd{STOP} $>$ \cmd{START}/\cmd{GATE} $>$
+    fin de retardo o de compuerta.
+  \item \cmd{STOP} en ARM pasa a FIN con conteo 0 y genera \cmd{!FIN}; \cmd{CLR} cancela la
+    medición sin \cmd{!FIN}.
+  \item Mientras el núcleo copia los contadores a la RAM de finales (señal \sig{ocupado},
+    $\sig{NUM_CH}+1$ ciclos tras cerrar o borrar), una orden de inicio queda pendiente y se
+    ejecuta al terminar la copia, con un retraso máximo de $\sig{NUM_CH}+2$ ciclos, para no
+    borrar contadores a medio copiar.
+\end{itemize}
+Las salidas \sig{armar}, \sig{abrir} y \sig{clr_all} son registradas: salen un ciclo después de
+aceptar la orden. Por eso la compuerta se abre un ciclo después de la orden; la duración no
+cambia.
+
+\begin{figure}[htbp]
+  \centering
+  \begin{tikzpicture}[
+      font=\small, >={Stealth[length=2.2mm]},
+      est/.style={draw, circle, thick, minimum size=1.6cm, align=center, fill=blue!6},
+      tr/.style={->, thick},
+      etq/.style={font=\scriptsize, align=center, fill=white, inner sep=1.5pt}]
+    \node[est] (idle) at (0,0)    {IDLE};
+    \node[est] (arm)  at (5,2.6)  {ARM};
+    \node[est] (cont) at (10,0)   {CONT};
+    \node[est] (fin)  at (5,-3.2) {FIN};
+
+    \draw[tr] (idle) -- node[etq, sloped, above] {\cmd{GATE} con \cmd{GATE:DEL} $>0$} (arm);
+    \draw[tr] (arm) -- node[etq, sloped, above] {fin del retardo\\ (\sig{dly_listo})} (cont);
+    \draw[tr] (idle) -- node[etq, pos=0.27, below=2pt] {\cmd{START}, \cmd{GATE} sin\\ retardo, INICIO (manual)} (cont);
+    \draw[tr] (cont) -- node[etq, sloped, below] {\cmd{STOP}, FINAL, fin de\\ compuerta / \cmd{!FIN}} (fin);
+    \draw[tr] (arm) -- node[etq, pos=0.75, right=2pt] {\cmd{STOP} /\\ \cmd{!FIN} (conteo 0)} (fin);
+    \draw[tr, dashed] (fin) to[bend right=40] node[etq, sloped, below, pos=0.6] {como desde IDLE} (cont.south);
+    \draw[tr, red!70!black] (fin) to[bend left=35] node[etq, sloped, below] {\cmd{CLR}, RESET corto} (idle);
+    \draw[tr, red!70!black] (arm.west) to[bend right=25] (idle.north east);
+    \draw[tr, red!70!black] (cont.north) .. controls (9.5,4.6) and (0.5,4.6) .. node[etq, above] {\cmd{CLR}, RESET corto} (idle.north);
+  \end{tikzpicture}
+  \caption[Diagrama de estados de \texttt{control\_conteo}]{Diagrama de estados de
+    \sig{control_conteo}. Desde FIN valen las mismas transiciones de inicio que desde IDLE
+    (incluida la de ARM); \cmd{CLR} y RESET corto llevan a IDLE desde cualquier estado sin
+    enviar \cmd{!FIN}. Estado: 0 IDLE, 1 ARM, 2 CONT, 3 FIN.}
+  \label{fig:fsm}
+\end{figure}
+
+\subsection{Puerto de lectura}
+\label{sec:puerto_lectura}
+
+En la versión~1.0 el núcleo entregaba al intérprete los conteos capturados, los finales y los
+$N$ y $M$ de los ocho canales como buses paralelos ($8\times 40$, $8\times 40$, $8\times 32$ y
+$8\times 32$~bits). El intérprete necesitaba multiplexores muy anchos para elegir un valor, y
+eso ocupaba buena parte de sus casi 4000~LE. La versión~1.1 los sustituye por un puerto de
+lectura (§11.2)~\cite{especificacion}:
+\begin{itemize}
+  \item entradas \sig{rd_canal[2:0]} y \sig{rd_campo[1:0]} (0 = \sig{snap}, 1 = final,
+    2 = $N$, 3 = $M$);
+  \item salida \sig{rd_dato[39:0]}, registrada, válida \sig{RD_LAT} ciclos después de poner la
+    dirección ($N$ y $M$ ocupan los bits bajos). En el \emph{top}, $\sig{RD_LAT} = 2$: el dato
+    sale de la M4K o del registro sombra, pasa por un multiplexor de tres entradas y se registra
+    otra vez antes de salir del núcleo. Un canal mayor o igual que \sig{NUM_CH} devuelve 0.
+\end{itemize}
+El intérprete registra \sig{rd_dato} a la entrada sin lógica delante y compara en un registro más,
+así que lee el dato $\sig{RD_LAT} + 2$ ciclos después de poner la dirección. El tiempo
+(\sig{t_snap}, \sig{t_fin}), los milisegundos restantes, \sig{frq_ok}, el estado, el modo, la
+máscara, los eventos y las alarmas siguen siendo puertos directos.
+
+Como $N$ y $M$ de un canal se escriben en la RAM en dos ciclos seguidos, un cierre de ventana
+podría caer entre la lectura de $N$ y la de $M$. El intérprete lee $M$, $N$ y otra vez $M$; si
+las dos $M$ no coinciden, repite la lectura. Así $N$ y $M$ son siempre de la misma ventana.
+
+\subsection{Valores finales}
+\label{sec:finales}
+
+Al cerrar, los contadores quedan quietos y se copian uno por ciclo a una RAM M4K de
+$8\times 40$~bits (\sig{NUM_CH} ciclos). \cmd{CLR} y el reinicio también disparan la copia, con
+los contadores ya en cero, de modo que los finales quedan en 0. La RAM se inicializa en cero, así
+que los canales inexistentes leen 0. \sig{evt_fin} sale al terminar la copia, cuando los finales
+ya son válidos (figura~\ref{fig:cron_compuerta}). Guardar los finales y los $N$/$M$ en dos memorias
+M4K evita, con cuatro canales, $4\times 40 + 8\times 32 = 416$ flip-flops con su lógica de
+multiplexado.
+
+\subsection{Alarmas del núcleo}
+
+Las alarmas se mantienen hasta \cmd{ALM:CLR}: la~0 por desborde de cualquier contador; la~1 por
+pérdida de señal, cuando en un tic de ventana, con la ventana entera en CONT, un canal de la
+máscara con flanco configurado no tuvo flancos; y la~5 por desenganche del PLL, que se registra
+con un sincronizador propio, sin reinicio, para que el reinicio que provoca el propio desenganche
+no la borre.
+
+\subsection{Pulsadores y reinicio}
+\label{sec:rtl_botones}
+
+\sig{botones} sincroniza con dos flip-flops el selector y los tres pulsadores, les aplica un
+antirrebote de \sig{DEB_MS} = \SI{20}{\milli\second} con la base de \SI{1}{\milli\second} y
+genera pulsos de un ciclo: \sig{evt_modo} al cambiar el selector, \sig{p_inicio} y \sig{p_final}
+al pulsar, y \sig{p_reset_corto} al soltar RESET si estuvo pulsado menos de
+\sig{LARGO_MS} = \SI{2}{\second}. Durante el reinicio los niveles filtrados siguen a la entrada,
+de modo que no hay eventos falsos al salir de él.
+
+\sig{reset_sys} genera el reinicio síncrono \sig{rst}: activo mientras el PLL no está enganchado,
+durante 16~ciclos después de engancharse, y desde que RESET lleva \SI{2}{\second} pulsado hasta
+que se suelta y queda suelto \sig{DEB_MS}; así el sistema no ve la liberación del pulsador como un
+borrado corto adicional. Sus registros no dependen de \sig{rst} y arrancan en 0 por la
+configuración de la FPGA.
+
+%----------------------------------------------------------------------------------------------
+\section{Intérprete UART}
+\label{sec:interprete}
+
+El intérprete implementa el protocolo del capítulo~\ref{cap:protocolo} con la cadena
+\begin{center}
+  \sig{uart_rx} $\to$ FIFO RX (512~B) $\to$ analizador en flujo $\to$ ejecutor $\to$ FIFO TX
+  (512~B) $\to$ \sig{uart_tx},
+\end{center}
+y no guarda nunca la línea completa: la procesa carácter por carácter.
+
+\subsection{Receptor, transmisor y FIFO}
+
+\sig{uart_rx} sincroniza la línea RX con dos flip-flops y genera el tic de $16\times$ con un
+acumulador de fase (NCO) de 20~bits, con un error de velocidad menor que \SI{0.01}{\percent}.
+Cada bit se decide por voto mayoritario de las muestras 6, 7 y 8; un bit de arranque falso se
+descarta y un bit de parada en 0 genera un error de trama (alarma~2). \sig{uart_tx} usa el mismo
+tipo de NCO y vuelve a estar listo al empezar el bit de parada, de modo que los bytes salen sin
+pausas. Las dos FIFO (\sig{fifo_tx}) son de 512~B, cada una en un bloque M4K, con lectura síncrona.
+La de recepción permite enviar varias líneas seguidas sin esperar las respuestas; la de transmisión
+desacopla el ejecutor de la velocidad de la línea.
+
+\subsection{Analizador en flujo}
+
+El analizador toma un byte de la FIFO RX, lo pasa a mayúsculas y actualiza, en el mismo ciclo:
+\begin{itemize}
+  \item la longitud de la línea (más de 63 caracteres da \cmd{ERR 5});
+  \item el \textbf{hash} de la palabra clave, $h \leftarrow \operatorname{rotl}_5(h) \oplus c$ en
+    24~bits, con $h_0 = 0$, y su longitud;
+  \item el primer argumento, como número de 32~bits y como lista de canales a la vez
+    ($a \leftarrow 10a + d$ con un solo sumador), y el segundo, como número de 0 a 255, lista o
+    carácter (\cmd{R}, \cmd{F}, \cmd{B}, \cmd{O}).
+\end{itemize}
+Por ejemplo, para \cmd{CLR}: $h = \texttt{43}_{16}$ tras la C; tras la L,
+$\operatorname{rotl}_5(\texttt{43}_{16}) \oplus \texttt{4C}_{16} = \texttt{82C}_{16}$; tras la R,
+$\operatorname{rotl}_5(\texttt{82C}_{16}) \oplus \texttt{52}_{16} = \texttt{105D2}_{16}$, que es
+el valor \sig{CMD_CLR_H} de la tabla generada.
+
+La clave de un comando es el par (longitud, hash). \sig{herramientas/generar_tablas.py} calcula
+la clave de los 21 comandos y se detiene con error si dos coinciden~\cite{generar_tablas}. Además
+busca un pliegue del hash a 8~bits sin colisiones entre los comandos; el elegido es
+$h[7{:}0] \oplus h[15{:}8] \oplus h[23{:}16]$ (para \cmd{CLR}, $\texttt{D2} \oplus \texttt{05}
+\oplus \texttt{01} = \texttt{D6}_{16}$). Con ese índice se lee una tabla de $256\times 35$~bits en
+dos M4K, cuyas entradas son \{código, longitud, hash\}; el intérprete compara la longitud y el
+hash completos y obtiene el código interno del comando, o 0 si es desconocido. Así el
+reconocimiento de cualquier comando cuesta una lectura de memoria y una comparación de 30~bits,
+en lugar de 21 comparadores de cadenas.
+
+Con el fin de línea de una línea no vacía, el analizador da el pulso \sig{snap} y se detiene hasta
+que termina la respuesta. Con la FIFO RX vacía la latencia es fija: \sig{snap} sale 5~ciclos
+después de que \sig{uart_rx} decide el bit de parada del CR o LF (§11.4)~\cite{especificacion}.
+
+Desde la versión~1.2 el intérprete tiene una salida más, \sig{ocupado}, que avisa al LCD de que el
+puerto de lectura y los registros sombra le pertenecen:
+\begin{equation*}
+  \sig{ocupado} = \sig{cmd_pend} \lor (\sig{e_st} \ne \sig{E_IDLE}).
+\end{equation*}
+\sig{cmd_pend} sube en el mismo flanco que \sig{snap} y baja al terminar la respuesta;
+$\sig{e_st} \ne \sig{E_IDLE}$ cubre además los mensajes espontáneos, porque \cmd{!FIN} también lee
+el puerto de lectura. Toda lectura de \sig{rd_dato}, \sig{t_snap}, \sig{t_fin} y
+\sig{rest_ms_snap} ocurre con \sig{ocupado} en 1. No debe confundirse con la señal interna del
+mismo nombre de \sig{control_conteo} (sección~\ref{sec:control}), que indica la copia a la RAM de
+finales.
+
+\subsection{Validación y ejecución}
+
+El validador decide el error en el orden 5, 1, 2, 3, 4 (línea larga, comando desconocido,
+argumento inválido, modo manual, ocupado). Comprueba los límites de la versión~1.1: \cmd{GATE} y
+\cmd{GATE:DEL} hasta \num{2592000000}~ms, \cmd{FREQ:GATE} de 1 a 40000 (ecuación~\eqref{eq:limite_m}), canales de 1 a
+\sig{NUM_CH}, fuentes de 0 a 11 y filtro de 0 a 255. Si no hay error, aplica la orden (pulsos
+\sig{cmd_*}, registros de configuración) y arranca el microprograma de la respuesta.
+
+\subsection{Microprograma de respuestas}
+
+Las respuestas no están escritas como máquinas de estados separadas, sino como programas de un
+pequeño secuenciador. \sig{generar_tablas.py} ensambla 12~programas (OK, ERR, IDN, HELP, STAT,
+CNT, FIN, FRQ, CH, ALM, WARN y MODO) en 68 de las 128 palabras de 36~bits de una M4K
+(\sig{rtl/gen/micro.hex})~\cite{generar_tablas}. Cada palabra tiene:
+\begin{itemize}
+  \item un \emph{tipo}: texto de la ROM (TXT), carácter (CHR), número (NUM), lectura de $M$
+    (RDM, que salta a \cmd{NAN} si \sig{frq_ok} es 0), lectura de $N$ (RDN) o comprobación de la
+    segunda $M$ (CHK);
+  \item un \emph{flujo}: siguiente, fin, bucle por los canales de la lista (LULT), por todos los
+    canales (LMAX), por los 8~bits de alarma (L7), salto, o fin si es el último canal (FULT);
+  \item el campo del puerto de lectura, la dirección de salto y un argumento (dirección y
+    longitud del texto, carácter, o fuente y decimales del número).
+\end{itemize}
+Los 31 textos fijos ocupan 278~B de una ROM M4K; el generador reutiliza un texto cuando ya
+aparece dentro de otro. Los mensajes espontáneos (\cmd{!WARN}, \cmd{!FIN}, \cmd{!ALM},
+\cmd{!MODO}) quedan pendientes en una bandera cada uno y se ejecutan, en ese orden de prioridad,
+solo cuando el ejecutor está libre: nunca cortan una respuesta.
+
+\subsection{Aritmética serie}
+
+Para imprimir un número, el ejecutor lo carga en \sig{mul_div_seq}, que calcula
+\begin{equation}
+  Q = \left\lfloor \frac{A\cdot 10^{n} + \lfloor D/2\rfloor}{D} \right\rfloor ,
+  \label{eq:muldiv}
+\end{equation}
+es decir, el cociente redondeado. El tiempo se imprime en nanosegundos, $T = t\cdot 10^{1}$, y la
+frecuencia en milihercios, $f = N\cdot 10^{11}/M$; el punto decimal se inserta al imprimir. La
+unidad trabaja \emph{un bit por ciclo} sobre un registro $X$ de 69~bits (suficiente para
+$N\cdot 10^{11} < 2^{32}\cdot 10^{11} < 2^{69}$):
+\begin{itemize}
+  \item cada multiplicación por 10 es una vuelta completa de $X$ (69~ciclos) en la que un sumador
+    de 1~bit calcula $8X + 2X$ con los bits que ya salieron;
+  \item la división es restauradora, un bit por ciclo con un único restador de 33~bits, y una
+    vuelta más suma el bit de redondeo ($2\cdot\text{resto} \ge D$);
+  \item la frecuencia, el caso más largo, tarda unos 900~ciclos (\SI{9}{\micro\second}).
+\end{itemize}
+No hay sumadores ni multiplicadores anchos: $X$ solo se carga, se desplaza o rota.
+
+El resultado sale en serie, el bit más significativo primero, hacia \sig{bin2bcd_seq}, que
+convierte 64~bits a 16 dígitos BCD con el algoritmo \emph{double dabble} en serie por dígito: los
+16 dígitos forman un anillo de desplazamiento y un único ajustador de 4~bits (suma 3 si el dígito
+es mayor o igual que 5) los recorre. Tarda $64\cdot 16 + 1 = 1025$ ciclos (\SI{10.25}{\micro\second}).
+Dieciséis dígitos bastan para todos los números del protocolo: el tiempo en nanosegundos es menor
+que $2^{48}\cdot 10 \approx 2{,}8\times 10^{15}$, los conteos menores que $2^{40}$ y la
+frecuencia en milihercios no pasa de $10^{11}$.
+
+Un número completo tarda unos \SI{20}{\micro\second}, menos que los \SI{86.8}{\micro\second} que
+tarda en salir un solo carácter a \SI{115200}{\baud}; la FIFO TX absorbe la diferencia. La
+aritmética serie, por lo tanto, no alarga de forma apreciable las respuestas.
+
+%----------------------------------------------------------------------------------------------
+\section{Manejador de LED}
+
+\sig{leds_estado} genera los patrones de la tabla~\ref{tab:leds} a partir del estado, el modo, el
+OR de todas las alarmas y dos pulsos del intérprete (\sig{err_cmd} y \sig{actividad}). Las fases
+de parpadeo salen de un contador de \SI{125}{\milli\second} sobre la base de
+\SI{1}{\milli\second}: \SI{4}{\hertz}, \SI{2}{\hertz} y \SI{1}{\hertz}. El destello de
+\SI{200}{\milli\second} tras un \cmd{ERR} tiene prioridad sobre el parpadeo de alarma. Tras el
+reinicio los cinco LED se encienden \sig{LAMP_MS} = \SI{300}{\milli\second}. Las salidas son
+registradas.
+
+%----------------------------------------------------------------------------------------------
+\section{Pantalla LCD 1602 por \texorpdfstring{I\textsuperscript{2}C}{I2C}}
+\label{sec:lcd}
+
+La versión~1.2 agrega una pantalla LCD de 16 caracteres por 2 líneas que muestra el estado del
+contador sin necesidad de una PC. Se usa en los dos modos, pero está pensada sobre todo para el
+modo manual, en el que la medición se maneja con los pulsadores (sección~\ref{sec:botones}). El
+diseño lo delegó el usuario al jefe de proyecto y está fijado en la §11.9 de la
+especificación~\cite{especificacion}. Antes de integrarlo se probó por separado en la placa con
+el diseño \sig{prueba_lcd/}, que buscó la dirección del PCF8574, encontró \textbf{0x27} y mostró el
+texto \enquote{IBMETRO I2C:0x27} con un contador de segundos; esa prueba ocupaba 325~LE
+(\SI{7}{\percent})~\cite{seguimiento}. El módulo \sig{rtl/lcd_estado.v} reutiliza su maestro
+I\textsuperscript{2}C sin la búsqueda de dirección, que pasa a ser el parámetro \sig{LCD_ADDR}.
+
+\subsection{Contenido de la pantalla}
+
+La pantalla se refresca cada \SI{200}{\milli\second} con dos líneas, por ejemplo:
+\begin{center}
+\begin{tabular}{@{}l@{\hspace{2em}}l@{}}
+  \texttt{MAN CONT 12345.6} & línea 1: modo (\texttt{MAN}/\texttt{AUT}), estado y tiempo en segundos \\
+  \texttt{C1=\ \ \ \ \ \ 1234567} & línea 2: canal y conteo, 13~dígitos alineados a la derecha \\
+\end{tabular}
+\end{center}
+\begin{itemize}
+  \item El estado se escribe con cuatro caracteres: \texttt{IDLE}, \texttt{ARM\textvisiblespace},
+    \texttt{CONT} o \texttt{FIN\textvisiblespace}.
+  \item El tiempo es el \sig{t_snap} de la captura del LCD. Hasta \SI{99999.9}{\second} se
+    muestra con un decimal truncado (\texttt{nnnnn.n}); desde \SI{100000}{\second}, en segundos
+    enteros con 7~dígitos. Los ceros a la izquierda se cambian por espacios.
+  \item El conteo es el campo \sig{snap} del puerto de lectura. Trece dígitos bastan para
+    cualquier valor de 40~bits ($2^{40} - 1 \approx 1{,}1\times 10^{12}$ tiene 13 cifras). En FIN
+    los contadores están detenidos, de modo que se ve el conteo final.
+  \item La línea~2 recorre los canales de \sig{mask_activa} y cambia de canal cada
+    \SI{2}{\second}; si el canal mostrado sale de la máscara, salta enseguida al siguiente, y si
+    la máscara está vacía muestra C1.
+\end{itemize}
+
+\subsection{Maestro \texorpdfstring{I\textsuperscript{2}C}{I2C}}
+
+\sig{lcd_i2c} es un maestro de solo escritura. Divide el bit en cuatro cuartos de
+$\sig{CLK_HZ}/400\,000$ ciclos (250 ciclos a \SI{100}{\mega\hertz}), lo que da un bit de
+\SI{10}{\micro\second} y una frecuencia de SCL de unos \SI{100}{\kilo\hertz}, el modo estándar
+del bus. Cada escritura es: condición de inicio, la dirección de 7~bits con el bit de escritura,
+el ACK del esclavo, el byte de datos, otro ACK y la condición de parada, unos 20~bits o
+\SI{200}{\micro\second}. Las salidas \sig{scl_low} y \sig{sda_low} indican cuándo tirar la línea
+a 0, y el \emph{top} las convierte en salidas de colector abierto:
+\begin{center}
+  \sig{lcd_scl_io = scl_low ? 1'b0 : 1'bz}, \quad \sig{lcd_sda_io = sda_low ? 1'b0 : 1'bz}.
+\end{center}
+SDA se lee del propio pin y pasa por dos flip-flops antes de usarse, como toda entrada asíncrona
+(sección~\ref{sec:metaestabilidad}). Si el esclavo no reconoce (NACK), el LCD espera
+\SI{1}{\second} y repite la inicialización completa, sin generar alarma; el resto del contador no
+se entera.
+
+\subsection{Secuencia del HD44780 en 4 bits}
+
+Como solo D4 a D7 llegan al controlador, cada byte se envía en dos medios bytes, primero el alto.
+Cada medio byte cuesta dos escrituras al PCF8574, con EN en 1 y luego en 0, porque el HD44780
+toma el dato en el flanco de bajada de EN. El byte del PCF8574 es
+$\{D7..D4,\ \text{luz}=1,\ \text{EN},\ \text{RW}=0,\ \text{RS}\}$, con RS en 0 para órdenes y en 1
+para caracteres. La inicialización es la del modo de 4~bits~\cite{especificacion}:
+\begin{enumerate}
+  \item espera de \SI{60}{\milli\second} tras el encendido;
+  \item medios bytes \texttt{3}, \texttt{3}, \texttt{3} y \texttt{2}, con esperas de 6, 2, 2 y
+    \SI{2}{\milli\second}: los tres primeros llevan al controlador a un estado conocido, sea cual
+    sea su modo previo, y el último lo pasa a 4~bits;
+  \item órdenes \texttt{0x28} (4~bits, 2~líneas, caracteres de $5\times 8$), \texttt{0x0C}
+    (pantalla encendida, sin cursor), \texttt{0x06} (avance a la derecha) y \texttt{0x01}
+    (borrar), con \SI{3}{\milli\second} de espera después de borrar.
+\end{enumerate}
+Un refresco escribe la dirección de cada línea y los 32 caracteres: $(2 + 32)\times 2 \times 2 =
+136$ escrituras I\textsuperscript{2}C de unos \SI{200}{\micro\second}, es decir, unos
+\SI{27}{\milli\second}, bastante menos que el periodo de refresco de \SI{200}{\milli\second}.
+
+\subsection{Tiempo en segundos sin división}
+
+\sig{t_snap} cuenta ciclos de reloj. Convertirlo a segundos exigiría dividir entre
+\sig{CLK_HZ}, una operación que la EP2C5 no puede permitirse en combinacional. Como la
+especificación exige que \sig{CLK_HZ} sea una potencia de 10 (§11.7), $\sig{CLK_HZ} = 10^{L}$, la
+división es solo un corrimiento de la coma decimal: en la representación decimal de $t$ en ciclos,
+el dígito de posición $L$ (contando desde 0) es el de las unidades de segundo, los de arriba son
+los segundos enteros y el de posición $L-1$ son las décimas. Con \SI{100}{\mega\hertz}, $L = 8$:
+\begin{equation*}
+  t = 1\,234\,567\,890\,123 \text{ ciclos} \;\Longrightarrow\; \underbrace{12345}_{\text{s}}
+  \,.\,\underbrace{6}_{\text{décimas}}\,7890123 \;\Longrightarrow\; \texttt{12345.6}.
+\end{equation*}
+Por eso \sig{lcd_estado} tiene un conversor binario a BCD propio, dedicado y secuencial, de
+48~bits a $\max(L+7, 15) = 15$ dígitos: procesa un bit cada $15 + 1$ ciclos, ajustando un dígito
+por ciclo en un registro que rota (el mismo \emph{double dabble} de \sig{bin2bcd_seq}), y tarda
+$48 \times 16 = 768$ ciclos. La posición de la coma sale de $L = \log_{10}\sig{CLK_HZ}$, calculada
+al elaborar, de modo que el mismo código funciona en la simulación con \SI{1}{\mega\hertz}. El
+conteo usa el mismo conversor. La §11.9 lo pide dedicado: el LCD no usa el \sig{bin2bcd_seq}
+del intérprete.
+
+\subsection{Arbitraje coherente del puerto de lectura}
+
+El LCD necesita una captura coherente igual que la UART: si leyera los contadores en marcha
+mostraría números a medio cambiar, y si leyera los registros sombra sin capturar mostraría la
+última captura de la UART. Por eso pide su propio \sig{snap} (\sig{lcd_snap}), y el \emph{top}
+combina los dos:
+\begin{equation*}
+  \sig{snap} = \sig{snap_uart} \lor \sig{lcd_snap}.
+\end{equation*}
+El riesgo es que un lector pise la captura del otro. Las reglas de la §11.9, que dejan intacta la
+coherencia de la UART, son~\cite{especificacion}:
+\begin{enumerate}
+  \item El LCD pide su \sig{snap} \textbf{solo con \sig{ocupado} = 0}. Como \sig{ocupado} sube en
+    el mismo flanco que \sig{snap_uart} y no baja hasta que el intérprete termina de leer, el LCD
+    nunca captura mientras la UART está usando sus registros sombra. El \sig{snap} de la UART
+    sigue saliendo con la latencia fija de 5~ciclos tras el bit de parada (§11.4): el LCD no
+    lo retrasa nunca.
+  \item Mientras \sig{ocupado} = 0, el puerto de lectura (\sig{rd_canal}, \sig{rd_campo}) lo
+    maneja el LCD; con \sig{ocupado} = 1, el intérprete. El selector del multiplexor se registra
+    un ciclo, lo que no afecta a la UART porque esta no pone una dirección hasta varios ciclos
+    después de subir \sig{ocupado}.
+  \item El LCD lee \sig{rd_dato} $\sig{RD_LAT}+1 = 3$ ciclos después de su \sig{lcd_snap}. Si
+    \sig{ocupado} vale 1 en cualquier ciclo de ese intervalo, una captura de la UART pudo
+    sobrescribir los registros sombra: el LCD \textbf{descarta la lectura} y pide otro \sig{snap}
+    en cuanto \sig{ocupado} baja, sin esperar al refresco siguiente.
+\end{enumerate}
+Si las dos capturas caen en el mismo ciclo, ambas corresponden al mismo instante y la UART no
+pierde nada; el LCD descarta la suya igualmente, porque ve \sig{ocupado} en 1. La
+figura~\ref{fig:lcd_arbitraje} muestra los dos casos. Las respuestas de la UART no cambian en
+nada respecto de la versión~1.1.
+
+\begin{figure}[htbp]
+  \centering
+  \textbf{(a) Lectura del LCD sin interferencia}\par\smallskip
+  \begin{tikztimingtable}[timing/slope=0.1, timing/coldist=2pt, xscale=2.2, yscale=1.0,
+      timing/d/text/.style={font=\scriptsize}]
+    \sig{clk}          & L H L H L H L H L H L H L H L H \\
+    \sig{ocupado}      & 16L \\
+    \sig{lcd_snap}     & 2L 2H 12L \\
+    estado del LCD     & 2D{pide} 6D{espera 3 ciclos} 8D{conversión BCD} \\
+    captura de \sig{rd_dato} & 8L 2H 6L \\
+    \extracode
+      \begin{pgfonlayer}{background}
+        \vertlines[black!25,dashed]{1,3,5,7,9,11,13,15}
+      \end{pgfonlayer}
+  \end{tikztimingtable}
+
+  \vspace{1.2em}
+  \textbf{(b) La UART captura en medio: el LCD descarta y repite}\par\smallskip
+  \begin{tikztimingtable}[timing/slope=0.1, timing/coldist=2pt, xscale=1.9, yscale=1.0,
+      timing/d/text/.style={font=\scriptsize}]
+    \sig{clk}          & L H L H L H L H L H L H L H L H L H L H L H \\
+    \sig{lcd_snap}     & 2L 2H 14L 2H 2L \\
+    \sig{snap_uart}    & 4L 2H 16L \\
+    \sig{ocupado}      & 4L 10H 8L \\
+    estado del LCD     & 2D{pide} 2D{lee} 12D{espera \sig{ocupado} = 0} 2D{pide} 4D{lee} \\
+    descarte           & 6L 2H 14L \\
+    \extracode
+      \begin{pgfonlayer}{background}
+        \vertlines[black!25,dashed]{1,3,5,7,9,11,13,15,17,19,21}
+      \end{pgfonlayer}
+  \end{tikztimingtable}
+  \caption[Arbitraje de la captura entre la UART y el LCD]{Arbitraje de la captura entre la
+    UART y el LCD (esquemático; en la realidad \sig{ocupado} dura lo que tarda la respuesta, del
+    orden de milisegundos). (a) Con \sig{ocupado} en 0, el LCD pide su \sig{snap} y lee
+    \sig{rd_dato} $\sig{RD_LAT}+1$ ciclos después. (b) Si la UART captura antes de esa lectura,
+    \sig{ocupado} sube en el mismo flanco que \sig{snap_uart}; el LCD descarta lo que iba a leer,
+    espera a que \sig{ocupado} baje y pide un \sig{snap} nuevo.}
+  \label{fig:lcd_arbitraje}
+\end{figure}
+
+\subsection{Área y temporización}
+
+\sig{lcd_estado} ocupa \num{495}~LE, de los cuales 67 son del maestro
+I\textsuperscript{2}C~\cite{quartus_informes}. Con él, el diseño completo ocupa \num{4270}~LE
+(\SI{93}{\percent}), 9~M4K, y la Fmax del modelo lento es de \SI{110.18}{\mega\hertz}, con una
+holgura de \emph{setup} de \SI{+0.924}{\nano\second}~\cite{especificacion,seguimiento}. Para esta
+versión la especificación subió la meta de área del \SI{85}{\percent} al \SI{95}{\percent}
+(§11.9), y se cumple (sección~\ref{sec:area}).
+
+%----------------------------------------------------------------------------------------------
+\section{Reducción del área}
+\label{sec:area}
+
+La primera compilación de la versión~1.0, con ocho canales, no cupo: el ajustador pidió
+\num{7967}~LE de los \num{4608} de la EP2C5 (\SI{173}{\percent}). El intérprete ocupaba unos
+\num{3975}~LE, sobre todo por los multiplexores de los buses anchos y por \sig{mul_div_seq}, y el
+núcleo unos \num{3212}~\cite{seguimiento}. El jefe de proyecto publicó entonces la versión~1.1 de
+la especificación con una meta de \SI{85}{\percent} y las medidas siguientes:
+
+\begin{enumerate}
+  \item \textbf{Cuatro canales lógicos} (uno por conector), con \sig{NUM_CH} parametrizable y
+    fuente elegible por canal.
+  \item \textbf{Puerto de lectura} multiplexado en lugar de buses paralelos
+    (sección~\ref{sec:puerto_lectura}).
+  \item \textbf{Finales y $N$/$M$ en M4K}, copiados uno por ciclo, y cadena de desplazamiento en
+    los medidores de frecuencia.
+  \item \textbf{Aritmética de un bit por ciclo}: \sig{mul_div_seq} sin sumadores anchos y
+    \sig{bin2bcd_seq} con un solo ajustador de 4~bits.
+  \item \textbf{Tabla de comandos y microprograma en M4K}, en lugar de comparadores y máquinas de
+    estados por respuesta.
+  \item \textbf{Ajustes finos}: un LE por bit en los contadores (acarreo registrado, sombra sin
+    reinicio), un solo contador descendente para retardo y compuerta, y un solo comparador de
+    cambios de configuración.
+\end{enumerate}
+
+La tabla~\ref{tab:area_bloques} compara el área por bloque antes y después, y la
+tabla~\ref{tab:area_evol} muestra la evolución de las compilaciones.
+
+\begin{table}[htbp]
+  \centering
+  \caption[Área por bloque antes y después de la versión 1.1]{Área por bloque, en LE, antes
+    (v1.0, ocho canales) y después (v1.1, cuatro canales). Las cifras de la v1.0 son las
+    aproximadas de la bitácora~\cite{seguimiento}; las de la v1.1, las del informe del
+    ajustador~\cite{quartus_informes}. En la v1.1 la suma por entidad (3930) supera el total
+    del dispositivo porque el ajustador puede empaquetar en una misma LE lógica de entidades
+    distintas.}
+  \label{tab:area_bloques}
+  \begin{tabular}{@{}lrrr@{}}
+    \toprule
+    Bloque & v1.0 & v1.1 & Reducción \\
+    \midrule
+    \sig{interprete_uart}            & $\approx 3975$ & 1868 & $\approx \SI{53}{\percent}$ \\
+    \sig{nucleo_medicion}            & $\approx 3212$ & 1936 & $\approx \SI{40}{\percent}$ \\
+    Resto (LED, reinicio, \emph{top}) & $\approx 780$\textsuperscript{a} & 126 & --- \\
+    \midrule
+    Total                            & 7967 (\SI{173}{\percent}) & 3784 (\SI{82}{\percent}) & \SI{53}{\percent} \\
+    \bottomrule
+  \end{tabular}\\[2pt]
+  {\footnotesize \textsuperscript{a} Por diferencia entre el total y los dos bloques principales.}
+\end{table}
+
+\begin{table}[htbp]
+  \centering
+  \caption[Evolución del área y de la temporización]{Evolución del área y de la temporización
+    (modelo lento) durante el proyecto~\cite{seguimiento,quartus_informes}}
+  \label{tab:area_evol}
+  \small
+  \begin{tabularx}{\textwidth}{@{}Xrrrr@{}}
+    \toprule
+    Compilación & LE & \% & Holgura de \emph{setup} & Fmax \\
+    \midrule
+    v1.0, ocho canales (no cabe) & 7967 & 173 & --- & --- \\
+    v1.1, área corregida & 3635 & 79 & negativa & --- \\
+    v1.1, temporización cerrada (copia de trabajo) & 3668 & 80 & \SI{+0.874}{\nano\second} & \SI{109.6}{\mega\hertz} \\
+    v1.1, primera compilación del proyecto real & 3681 & 80 & \SI{+1.010}{\nano\second} & \SI{111.2}{\mega\hertz} \\
+    v1.1, descarte de ventana y \sig{CLK_HZ} derivado & 3789 & 82 & \SI{+0.721}{\nano\second} & \SI{107.77}{\mega\hertz} \\
+    v1.1 final (\cmd{FREQ:GATE} limitado a \SI{40000}{\milli\second}) & 3784 & 82 & \SI{+0.819}{\nano\second} & \SI{108.92}{\mega\hertz} \\
+    v1.2, con el LCD 1602 por I\textsuperscript{2}C & 4270 & 93 & \SI{+0.924}{\nano\second} & \SI{110.18}{\mega\hertz} \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+La versión~1.1 ocupaba \num{3784}~LE (\SI{82}{\percent}), por debajo de la meta del
+\SI{85}{\percent}, y dejaba \num{824}~LE libres. Las mejoras de la penúltima fila (descartar la
+ventana de frecuencia al cambiar la configuración y derivar las escalas de \sig{CLK_HZ})
+costaron \num{108}~LE; el límite de \cmd{FREQ:GATE} a \SI{40000}{\milli\second} no añadió área
+(la compilación final tiene 5~LE menos, una variación normal del ajustador).
+
+La versión~1.2 usa parte de ese margen para el LCD: \sig{lcd_estado} ocupa \num{495}~LE y el
+total sube a \num{4270}~LE (\SI{93}{\percent}), con 338~LE libres. La especificación fijó para esta
+versión una meta de \SI{95}{\percent} (§11.9)~\cite{especificacion}, que se cumple. El resto de
+los bloques casi no cambia (tabla~\ref{tab:modulos}): el intérprete crece 5~LE por la salida
+\sig{ocupado} y el núcleo 7~LE, dentro de la variación normal del ajustador. Con un
+\SI{93}{\percent} de ocupación queda poco espacio para funciones nuevas.
+
+%----------------------------------------------------------------------------------------------
+\section{Cierre de la temporización}
+\label{sec:timing}
+
+Con el área corregida, la temporización a \SI{100}{\mega\hertz} todavía fallaba en dos caminos:
+la salida de la M4K del núcleo hacia la lógica del intérprete (\sig{rd_dato}), con una holgura de
+unos \SI{-4.8}{\nano\second}, y los registros de configuración del intérprete hacia
+\sig{entrada_canal} (\sig{src_r}), con unos \SI{-1}{\nano\second}~\cite{seguimiento}. Se cerró con
+las medidas siguientes, todas sin cambiar el comportamiento visible:
+\begin{itemize}
+  \item \textbf{\sig{RD_LAT} = 2}: \sig{rd_dato} sale de un registro del núcleo y el intérprete lo
+    vuelve a registrar sin lógica delante.
+  \item \textbf{Salidas de M4K registradas}: la tabla de comandos, la ROM de textos y el
+    microprograma se leen con dos registros (el de la M4K y uno más) antes de usarse.
+  \item \textbf{Comparaciones registradas}: las que dependen de configuración estática o cambian
+    poco (\sig{cfg_filt == 0}, retardo y duración manual distintos de cero, \sig{rest = 1},
+    señal de ocupado) se calculan un ciclo antes.
+  \item \textbf{Pulso de flanco y órdenes registrados}: \sig{pulso} en \sig{entrada_canal} y
+    \sig{armar}, \sig{abrir} y \sig{clr_all} en \sig{control_conteo}. Cada uno añade un ciclo de
+    latencia fija, igual en todos los canales (el conteo en el 4.º flanco y la apertura un ciclo
+    después de la orden).
+  \item \textbf{Falso camino de la configuración estática}: en \sig{contador_ibmetro.sdc} se
+    declaran como \sig{set_false_path} los caminos desde \sig{src_r}, \sig{edge_r} y \sig{filt_r},
+    que solo cambian por comando, además de las entradas asíncronas (ya sincronizadas en el RTL),
+    los LED, la TX y los pines del LCD.
+\end{itemize}
+
+En la compilación de la versión~1.1 el camino más lento iba del registro \sig{mask_r[0]} del
+intérprete a la bandera \sig{llena} de la FIFO TX, con \SI{9.227}{\nano\second} de retardo de
+datos y una holgura de \SI{+0.819}{\nano\second} en el modelo lento. En la versión~1.2 el camino
+más lento sigue terminando en la misma bandera, pero parte del registro \sig{estado[0]} de
+\sig{control_conteo}, con \SI{9.112}{\nano\second} de retardo de datos y una holgura de
+\SI{+0.924}{\nano\second}~\cite{quartus_informes}. El LCD no está en el camino crítico. Los resultados completos
+de temporización están en la sección~\ref{sec:res_timing}.

@@ -1,0 +1,6 @@
+QUARTUS_VERSION = "13.0"
+DATE = "10:00:00  December 22, 2026"
+
+# Revisions
+
+PROJECT_REVISION = "contador_ibmetro"

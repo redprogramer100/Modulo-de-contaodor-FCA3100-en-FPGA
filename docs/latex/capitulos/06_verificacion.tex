@@ -1,0 +1,500 @@
+\chapter{Verificación y resultados}
+\label{cap:verificacion}
+
+La verificación mínima exigida por la especificación~\cite{especificacion} (§10) consiste en la
+simulación por módulo y del sistema completo en ModelSim ASE, la compilación en Quartus~II~13.0 con
+la temporización cumplida a \SI{100}{\mega\hertz} y la prueba en la placa. Las tres se presentan
+aquí. La prueba en la placa (sección~\ref{sec:placa}) obligó a algunos cambios de hardware
+(§11.8) y dejó algunas pruebas por completar.
+
+\section{Metodología}
+
+\subsection{Bancos autoverificables}
+
+Los bancos de prueba de \sig{sim/} no se revisan mirando formas de onda: cada uno calcula el
+resultado esperado, lo compara con el obtenido, imprime \cmd{ok} o \cmd{FALLA} en cada
+comprobación y termina con la línea \cmd{RESULTADO: PASA} o \cmd{RESULTADO: FALLA (n errores)}.
+El guion \sig{sim/correr_todo.sh} compila \sig{rtl/*.v} con \sig{+define+SIMULACION} (el PLL pasa
+el reloj directo) y corre todos los bancos en ModelSim ALTERA~10.1d; un banco que no imprime
+\cmd{RESULTADO:}, que se cuelga o que tiene errores de compilación cuenta como fallido. La
+tabla~\ref{tab:bancos} resume los tres bancos~\cite{logs_sim}.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Bancos de prueba y resultado}
+  \label{tab:bancos}
+  \small
+  \begin{tabularx}{\textwidth}{@{}lXcc@{}}
+    \toprule
+    Banco & Alcance y parámetros & Comprobaciones & Resultado \\
+    \midrule
+    \sig{tb_humo_nucleo} & \sig{nucleo_medicion} solo, con órdenes a mano; \SI{1}{\mega\hertz}, entradas de periodo 10, 7 y 13 ciclos & 29 & PASA \\
+    \sig{tb_interprete} & \sig{interprete_uart} solo; las salidas del núcleo son registros fijos y el puerto de lectura se modela con \sig{RD_LAT} = 2; \SI{100}{\mega\hertz}, UART a 1~Mbaud & 60 & PASA \\
+    \sig{tb_sistema} & \sig{contador_top} completo, solo por sus pines, la UART y un modelo del PCF8574 y del HD44780; casos 0 y a--m & 289 & PASA \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\subsection{Parámetros reducidos}
+
+Para que la simulación del sistema dure segundos y no horas, \sig{tb_sistema} instancia
+\sig{contador_top} con parámetros reducidos: \sig{CLK_HZ} = \SI{1}{\mega\hertz} (un milisegundo son
+1000 ciclos), \sig{BAUD} = 50000 (20~ciclos por bit; la UART exige $16\cdot\sig{BAUD} <
+\sig{CLK_HZ}$), \sig{DEB_MS} = 2, \sig{LARGO_MS} = 30 y \sig{LAMP_MS} = 5. Como
+\sig{CLK_HZ} es una potencia de 10, el \emph{top} deriva solo las escalas del intérprete
+($T[\si{\nano\second}] = t\cdot 10^{3}$, $f[\si{\milli\hertz}] = N\cdot 10^{9}/M$). La lógica es la
+misma que en la FPGA: solo cambian los anchos efectivos de los preescaladores. Por eso, en los
+resultados de este capítulo, \cmd{T=0.010000000} significa \SI{10}{\milli\second} y \num{10000}
+ciclos de \SI{1}{\micro\second}.
+
+Las entradas son generadores sintéticos con fase aleatoria (semilla fija 20261222), muestreados en
+el flanco de reloj: \sig{in0} con periodo $P = 8$ ciclos (\SI{125}{\kilo\hertz}), \sig{in1} con
+$P = 25$, \sig{in2} con $P = 10$, \sig{in3} con $P = 7{,}3$ ciclos (subida cuando
+$10x \bmod 73 < 30$), \sig{in4} con $P = 50$ y un pulso espurio de 2~ciclos por periodo,
+\sig{in6} con $P = 13$ e \sig{in10} con $P = 7$. Las demás entradas no tienen señal.
+
+\subsection{Fórmula del conteo exacto}
+
+Para comprobar los conteos con tolerancia $\pm 0$ el banco modela la latencia exacta del
+sincronizador y de la compuerta. Sean $E$ el flanco de reloj en que \sig{s1} ve el nivel nuevo de
+la entrada (el contador suma en el 4.º flanco, $E + 3$), $G$ el flanco en que se abre la compuerta
+y $T$ el número de ciclos informado en la misma respuesta (\cmd{T=}). El tiempo cuenta los flancos
+$G+1, G+2, \dots$ y un \sig{snap} en el flanco $S$ captura $T = S - 1 - G$ y los contadores sumados
+hasta $S-1$. Entonces
+\begin{equation}
+  C_n = \#\{\text{flancos de la entrada del canal } n \text{ con } G - 2 \le E \le G + T - 3\},
+  \label{eq:conteo_exacto}
+\end{equation}
+es decir, una ventana de exactamente $T$ ciclos desplazada tres ciclos por la latencia. La misma
+fórmula vale al cerrar (por \cmd{STOP}, fin de compuerta o pulsador FINAL) con $T = t_\text{fin}$.
+El banco mide $G$ desde fuera, como el flanco en que se enciende el LED CONTANDO, y exige que la
+respuesta coincida carácter por carácter con la calculada.
+
+Además comprueba la \textbf{coherencia pura}, sin suponer nada sobre $G$: busca, entre
+$G-40$ y $G+40$, alguna ventana $A, \dots, A+T-1$ que explique \emph{a la vez} los conteos de todos
+los canales con señal periódica. Si los canales se hubieran capturado en ciclos distintos, no
+existiría tal ventana. En todas las capturas existió al menos una, y la de la
+fórmula~\eqref{eq:conteo_exacto} ($A = G-2$) estuvo siempre entre ellas.
+
+\section{Simulación del sistema completo}
+
+La tabla~\ref{tab:casos} resume los catorce casos de \sig{tb_sistema} y su resultado; los valores
+citados salen del registro \sig{sim/log_tb_sistema.txt}~\cite{logs_sim}. Con el caso~m del LCD, la
+simulación completa tarda unos \SI{620}{\second}~\cite{seguimiento}. El banco instancia
+\sig{USAR_LED_AUTO} = 1 y \sig{USAR_ESP32} = 1 para seguir verificando esa lógica, aunque en la
+placa estén en 0 (§11.8).
+
+{\small
+\begin{longtable}{@{}>{\raggedright\arraybackslash}p{0.8cm}>{\raggedright\arraybackslash}p{3.4cm}>{\raggedright\arraybackslash}p{9.0cm}c@{}}
+  \caption{Casos de \texttt{tb\_sistema} y resultado}
+  \label{tab:casos}\\
+  \toprule
+  Caso & Tema & Qué se comprueba (valores obtenidos) & Res. \\
+  \midrule
+  \endfirsthead
+  \multicolumn{4}{@{}l}{\emph{(continuación)}}\\
+  \toprule
+  Caso & Tema & Qué se comprueba (valores obtenidos) & Res. \\
+  \midrule
+  \endhead
+  \bottomrule
+  \endfoot
+  0 & Encendido & Los 5 LED encendidos durante la prueba de lámparas; después, SIN CONTAR y AUTOMÁTICO encendidos (IDLE automático) & PASA \\
+  a & \cmd{*IDN?}, \cmd{STAT?}, \cmd{HELP?} & Identificación (también en minúsculas y por la RX del ESP32), estado inicial \cmd{CH=1,2,3,4}, texto de \cmd{HELP?}; el LED AUTOMÁTICO se apaga al recibir una línea y vuelve a los \SI{50}{\milli\second} & PASA \\
+  b & \cmd{START} y \cmd{COUNT?} & Cuatro capturas durante el conteo libre (dos de ellas encadenadas, sin esperar la respuesta) con conteos exactos por~\eqref{eq:conteo_exacto} y $T$ creciente; \cmd{COUNT? 2}; \cmd{!FIN} tras \cmd{STOP} igual a \cmd{FINAL?} (\cmd{T=0.056699000 C1=7087 C2=5670 C3=4361 C4=8100}); captura siempre 21~ciclos después del inicio del bit de parada & PASA \\
+  c & Compuerta exacta & \cmd{GATE 10 1,2}: \cmd{!FIN T=0.010000000 C1=1250 C2=1000 C3=0 C4=0}; \cmd{GATE 7}: \cmd{C1=875 C2=700 C3=538 C4=1000}; \cmd{GATE:WARN 4}: \cmd{!WARN REST=4} antes de \cmd{!FIN} & PASA \\
+  d & \cmd{GATE:DEL} & \cmd{STAT?} en ARM con \cmd{REST=298}; LED CONTANDO a \SI{4}{\hertz} en ARM; \cmd{!FIN T=0.020000000 C1=2500 C2=2000} unos \SI{332}{\milli\second} después del CR (retardo de 300 más compuerta de 20) & PASA \\
+  f & Errores y límites & \cmd{ERR 1} (comando desconocido), \cmd{ERR 2} en 23 argumentos inválidos (canal 0 o 5, \cmd{GATE 0}, \cmd{GATE 2592000001}, \cmd{FREQ:GATE 40001}, \cmd{CH:SRC 1 12}, \cmd{CH:FILT 1 256}, \dots), límites aceptados (\cmd{FREQ:GATE 40000}, \cmd{GATE:DEL 2592000000}), \cmd{ERR 5} con 64 caracteres y aceptación con 63, \cmd{ERR 4} en CONT (compuerta de 30~días con \cmd{REST=2591999998}) y en ARM, orden 2 antes que 4, \cmd{STOP} en ARM con \cmd{!FIN} en cero, destello del LED ERROR & PASA \\
+  e & Frecuencia & \cmd{FREQ?} de los cuatro canales con periodo entero, \cmd{FRQ3} con $P = 7{,}3$ y \cmd{FRQ4=NAN} sin señal (sección~\ref{sec:res_frec}) & PASA \\
+  g & Modo manual & \cmd{!MODO MAN}, \cmd{ERR 3} en \cmd{START}, \cmd{GATE}, \cmd{STOP} y \cmd{CLR}; conteo con INICIO y FINAL exacto; \cmd{GATE:MAN 15}: \cmd{C1=1875 C2=1500}; SIN CONTAR a \SI{1}{\hertz} en FIN; RESET corto equivale a \cmd{CLR} & PASA \\
+  h & Configuración de canal & \cmd{CH:SRC 1 1}: \cmd{C1=400}; \cmd{CH:EDGE 2 B/F/O}: \cmd{C2=2000/1000/0}; CH4 con ambos flancos y $P = 7$ por la fórmula; filtro sobre \sig{in4}: sin filtro \cmd{C3=400}, \cmd{CH:FILT 3 3} elimina el espurio de 2~ciclos (\cmd{C3=200}), \cmd{CH:FILT 3 2} lo deja pasar (\cmd{C3=400}) & PASA \\
+  i & Pérdida de señal & Canal sin señal en la máscara: \cmd{!ALM 00000010} a los \SI{10}{\milli\second} de \cmd{START} (ventana de \SI{5}{\milli\second}), LED ERROR a \SI{2}{\hertz}, \cmd{ALM:CLR} lo apaga & PASA \\
+  j & Desborde & Con \sig{force} se lleva C1 a $2^{40}-16$: \cmd{!ALM 00000001} & PASA \\
+  k & RESET largo & \cmd{*RST} restituye fuentes, flancos y máscara y no envía \cmd{!WARN}; RESET mantenido: los 5 LED encendidos, prueba de lámparas y configuración por defecto; la TX del ESP32 fue idéntica a la de la PC en toda la simulación & PASA \\
+  l & Descarte de ventana & \cmd{FREQ:GATE 4} se aplica enseguida (sin el descarte, la ventana de \SI{1000}{\milli\second} vigente daría \cmd{NAN}); justo después de cambiar a 15~ms, \cmd{FREQ?} sigue dando la ventana de 30~ms; \cmd{CH:EDGE 1 B} descarta la ventana mezclada ($M = 4N$, \cmd{FRQ1=250000.000}) & PASA \\
+  m & LCD 1602 por I\textsuperscript{2}C & Inicialización en 4~bits al encender y tras el RESET largo; refresco cada \SI{200.000}{\milli\second}; texto \texttt{AUT IDLE\ \ \ \ \ 0.0}, \texttt{AUT CONT\ \ \ \ \ 0.7}, \texttt{AUT FIN\ \ \ \ \ \ 1.5} con \texttt{C2=\ \ \ \ \ \ \ 150000} igual a \cmd{!FIN}; cambio de canal cada \SI{2}{\second}; \texttt{MAN}; \texttt{99999.3} y \texttt{\ 100000}; arbitraje con capturas de la UART de $-3$ a $+6$~ciclos respecto de la del LCD (5~lecturas descartadas); ráfaga de 20 \cmd{COUNT?} coherentes; NACK y reintento a los \SI{1013.666}{\milli\second}; sin errores de protocolo del HD44780 & PASA \\
+\end{longtable}
+}
+
+\subsection{Conteo coherente y compuerta exacta}
+
+Los casos b, c, d, g y h validan la fórmula~\eqref{eq:conteo_exacto} con tolerancia $\pm 0$ en
+todas las capturas, tanto con \cmd{COUNT?} durante el conteo como en los valores finales. Cuando el
+periodo divide a la duración, el conteo es exactamente $f\,t_g$: con \cmd{GATE 10},
+$\SI{10}{\milli\second}/(8\ \text{ciclos}) = 1250$ y $\SI{10}{\milli\second}/(10\ \text{ciclos}) =
+1000$; con \cmd{GATE 7}, $7000/8 = 875$, $7000/10 = 700$ y $7000/7 = 1000$. Cuando no lo divide
+($P = 13$, $7000/13 = 538{,}46$), el resultado es el que da la fórmula según la fase (538). Los
+canales fuera de la máscara informan 0 aunque tengan señal (\cmd{C3=0 C4=0} en \cmd{GATE 10 1,2}),
+como pide la especificación~v1.1 (§11.1). El tiempo informado es siempre el programado:
+\cmd{T=0.010000000} para \SI{10}{\milli\second}.
+
+La latencia de la captura fue la misma en todas las consultas: el \sig{snap} cayó 21~ciclos
+después del inicio del bit de parada del CR (con 20~ciclos por bit), lo que confirma que el
+instante de la medición queda fijado por la llegada del comando y no por la carga del intérprete.
+
+\subsection{Frecuencia recíproca}
+\label{sec:res_frec}
+
+Con \cmd{FREQ:GATE 5} (\num{5000} ciclos), las entradas de periodo entero dan $M = N\,P$ exacto:
+
+\begin{table}[htbp]
+  \centering
+  \caption[Frecuencia recíproca en simulación]{Frecuencia recíproca en simulación
+    ($f_\text{clk} = \SI{1}{\mega\hertz}$, ventana de \SI{5}{\milli\second})}
+  \label{tab:res_frec}
+  \begin{tabular}{@{}lcrrrr@{}}
+    \toprule
+    Canal (entrada) & $P$ (ciclos) & $N$ & $M$ & $f$ informada (\si{\hertz}) & $f$ teórica (\si{\hertz}) \\
+    \midrule
+    C1 (\sig{in0})  & 8    & 623 & 4984 & \num{125000.000} & \num{125000.000} \\
+    C2 (\sig{in2})  & 10   & 498 & 4980 & \num{100000.000} & \num{100000.000} \\
+    C3 (\sig{in6})  & 13   & 383 & 4979 & \num{76923.077}  & \num{76923.077} \\
+    C4 (\sig{in10}) & 7    & 713 & 4991 & \num{142857.143} & \num{142857.143} \\
+    C3 (\sig{in3})  & 7,3  & 683 & 4986 & \num{136983.554} & \num{136986.301} \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+La última fila es la prueba más exigente: con $P = 7{,}3$ ciclos los flancos no caen siempre a la
+misma distancia del reloj y $M$ tiene la cuantización de $\pm 1$ ciclo de la
+sección~\ref{sec:reciproco}. La frecuencia teórica es $f = f_\text{clk}/7{,}3 =
+\SI{136986.301}{\hertz}$ y la informada difiere en \SI{2.747}{\hertz}, es decir,
+$|\Delta f|/f = \num{2.0e-5}$. La cota de la ecuación~\eqref{eq:error_reciproco} para esta
+medición es $1/M = 1/4986 = \num{2.0e-4}$ (el banco usa como tolerancia $f/M +
+\SI{0.001}{\hertz} = \SI{27.475}{\hertz}$), así que el resultado queda dentro, con un orden de
+magnitud de margen. Escalado al reloj real, el mismo error relativo de cuantización con
+$f_\text{clk} = \SI{100}{\mega\hertz}$ y $t_g = \SI{1}{\second}$ es $1/(10^{8}\cdot 1) = 10^{-8}$.
+El canal sin señal respondió \cmd{FRQ4=NAN}, y el caso~l comprobó que un cambio de configuración
+descarta la ventana en curso sin mezclar datos de dos configuraciones.
+
+\subsection{Comandos, errores y modo manual}
+
+El caso~f recorre todos los códigos de error y los límites de la versión~1.1, y el caso~g el modo
+manual completo con los pulsadores. \sig{tb_interprete} complementa la prueba con 60
+comprobaciones del intérprete aislado: valores por defecto, un único \sig{snap} por línea (el LF
+que sigue a un CR no genera otro), una línea vacía sin \sig{snap}, formato de todas las respuestas,
+\cmd{ERR 3} sin orden hacia el núcleo, mensajes espontáneos y \cmd{*RST}. \sig{tb_humo_nucleo}
+comprueba el núcleo aislado (captura, finales, canal fuera de la máscara en 0, frecuencia
+recíproca con $M - P\,N = 0$, canal inexistente en 0, ARM, STOP y CLR).
+
+\subsection{Pantalla LCD y arbitraje de la captura}
+
+El caso~m conecta al bus I\textsuperscript{2}C de \sig{contador_top} un modelo del PCF8574 con un
+HD44780 que reconstruye el texto de la pantalla y señala cualquier error de protocolo.
+Comprueba lo siguiente~\cite{logs_sim}:
+\begin{itemize}
+  \item \textbf{Texto}: el estado, el modo y el tiempo de la línea~1 y el canal y el conteo de la
+    línea~2 en IDLE, CONT y FIN. En FIN el texto coincide con el \cmd{!FIN}: \cmd{!FIN
+    T=1.500000000 C1=187500 C2=150000} y la pantalla \texttt{AUT FIN\ \ \ \ \ \ 1.5} /
+    \texttt{C2=\ \ \ \ \ \ \ 150000}. Con el tiempo forzado cerca de \SI{100000}{\second}, la
+    pantalla pasa de \texttt{99999.3} a \texttt{\ 100000} (segundos enteros).
+  \item \textbf{Arbitraje}: diez capturas de la UART, cada una desplazada un ciclo respecto de la
+    captura prevista del LCD, desde 3~ciclos antes hasta 6~ciclos después. Todas las respuestas
+    \cmd{COUNT?} cumplen la fórmula~\eqref{eq:conteo_exacto} con tolerancia $\pm 0$ y su captura
+    sigue cayendo 20 o 21~ciclos después del inicio del bit de parada, como sin LCD; el LCD
+    descartó 5~lecturas que habrían usado registros sombra pisados por la UART.
+  \item \textbf{Estrés}: una ráfaga de 20 \cmd{COUNT?} seguidos, todos coherentes, durante la cual
+    el LCD aún consiguió refrescar la pantalla una vez.
+  \item \textbf{Recuperación}: sin ACK, el LCD recibe NACK, repite la inicialización
+    \SI{1013.666}{\milli\second} después (la especificación pide \SI{1}{\second}) y vuelve a
+    mostrar el texto.
+\end{itemize}
+
+\subsection{Lo que no se probó}
+
+\begin{itemize}
+  \item \textbf{Alarma de desenganche del PLL} (bit~5): en simulación el PLL se sustituye por un
+    paso directo del reloj, así que \sig{locked} no cae nunca.
+  \item \textbf{Desborde real} de un contador de 40~bits: tardaría $2^{40}$ pulsos; el caso~j
+    lleva el contador cerca del máximo con \sig{force} y comprueba solo la alarma.
+  \item \textbf{Ventana de frecuencia máxima}: se comprobó que \cmd{FREQ:GATE 40000} se acepta
+    y \cmd{FREQ:GATE 40001} responde \cmd{ERR 2}, pero no se simuló una ventana completa de
+    \SI{40}{\second} (4~millones de ciclos con el reloj reducido); que $M$ no se desborda se
+    deduce de la ecuación~\eqref{eq:limite_m}.
+  \item El comportamiento con el reloj real de \SI{100}{\mega\hertz} y \SI{115200}{\baud} solo se
+    simuló en \sig{tb_interprete} (con 1~Mbaud); el sistema completo se simuló con los
+    parámetros reducidos.
+\end{itemize}
+
+\section{Síntesis e implementación}
+
+\subsection{Recursos}
+
+La compilación de la versión~1.2 con Quartus~II~13.0.0 (compilación 156, Web Edition) termina sin
+errores ni avisos críticos~\cite{quartus_informes,seguimiento}. La tabla~\ref{tab:recursos} resume los
+recursos usados, y la tabla~\ref{tab:modulos} (capítulo~\ref{cap:arquitectura}) su reparto por
+módulo.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Recursos usados en la EP2C5T144C8 (versión~1.2, con el LCD)}
+  \label{tab:recursos}
+  \begin{tabular}{@{}lrrr@{}}
+    \toprule
+    Recurso & Usados & Disponibles & \% \\
+    \midrule
+    Elementos lógicos (LE) & \num{4270} & \num{4608} & 93 \\
+    \quad Funciones combinacionales & \num{3931} & \num{4608} & 85 \\
+    \quad Registros & \num{2557} & \num{4608} & 55 \\
+    Bloques M4K & 9 & 26 & 35 \\
+    Bits de memoria & \num{24816} & \num{119808} & 21 \\
+    Multiplicadores de 9~bits & 0 & 26 & 0 \\
+    PLL & 1 & 2 & 50 \\
+    Pines & 28 & 89 & 31 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Los nueve bloques M4K son: el microprograma (1), la ROM de textos (1), la tabla de comandos (2),
+las FIFO de recepción y de transmisión (1 cada una), la RAM de valores finales (2, por su ancho de
+40~bits) y la RAM de $N$/$M$ (1); el LCD no usa memoria. El uso de LE cumple la meta de la
+versión~1.2 (\SI{95}{\percent} como máximo, §11.9) y deja \num{338}~LE libres. La versión~1.1, sin
+LCD, ocupaba \num{3784}~LE (\SI{82}{\percent}) con \num{2283} registros. Los 28 pines no cambian:
+los del LCD ya estaban asignados (en alta impedancia) en la versión~1.1, y los pines 65 y 28 siguen
+asignados aunque queden en alta impedancia.
+
+\subsection{Temporización}
+\label{sec:res_timing}
+
+El análisis de TimeQuest con las restricciones de \sig{contador_ibmetro.sdc} (reloj de
+\SI{50}{\mega\hertz} en el pin~17, relojes del PLL derivados, falsos caminos de la
+sección~\ref{sec:timing}) da los resultados de la tabla~\ref{tab:timing}, todos con holgura
+positiva y con TNS nulo~\cite{quartus_informes}.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Resultados de temporización de la versión~1.2 (reloj de \SI{100}{\mega\hertz} del PLL)}
+  \label{tab:timing}
+  \begin{tabular}{@{}lrr@{}}
+    \toprule
+    Análisis & Modelo lento & Modelo rápido \\
+    \midrule
+    Holgura de \emph{setup} & \SI{+0.924}{\nano\second} & \SI{+6.764}{\nano\second} \\
+    Holgura de \emph{hold}  & \SI{+0.499}{\nano\second} & \SI{+0.215}{\nano\second} \\
+    Ancho mínimo de pulso   & \SI{+1.933}{\nano\second} & \SI{+2.873}{\nano\second} \\
+    Fmax                    & \SI{110.18}{\mega\hertz} & --- \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+La Fmax del modelo lento, \SI{110.18}{\mega\hertz}, supera en un \SI{10.2}{\percent} los
+\SI{100}{\mega\hertz} de diseño (en la versión~1.1 era \SI{108.92}{\mega\hertz}). El camino
+crítico, de \sig{estado[0]} de \sig{control_conteo} a la bandera \sig{llena} de la FIFO TX, tiene
+\SI{9.112}{\nano\second} de retardo de datos (sección~\ref{sec:timing}). Quartus no puede informar el MTBF de
+los sincronizadores, porque \sig{report_metastability} no está disponible para Cyclone~II.
+
+\section{Pruebas en la placa}
+\label{sec:placa}
+
+El 22 de diciembre de 2026 se grabó el diseño en la placa por JTAG y se probó con un generador de
+funciones~\cite{seguimiento}. La configuración es volátil: se pierde al apagar la placa. Para que
+Quartus~13.0 reconociera el USB-Blaster en Windows~11 hubo que resolver primero un problema de
+controladores, descrito en el apéndice~\ref{ap:usb_blaster}. Con el controlador correcto,
+\sig{jtagconfig} identificó la cadena (USB-Blaster [USB-1], \texttt{020B10DD} EP2C5) y la
+programación con \sig{contador_ibmetro.sof} terminó con \enquote{Configuration succeeded}.
+
+\subsection{Diagnóstico y cambios tras la prueba}
+\label{sec:placa_cambios}
+
+Antes de probar el contador se cargaron diseños de prueba sencillos (\sig{prueba_leds/},
+\sig{prueba_botones/}, \sig{prueba_uart/}). Todos los LED y pulsadores funcionaron salvo el LED
+AUTOMÁTICO, y la UART no respondía al principio. Los dos problemas llevaron a los cambios de la
+§11.8 de la especificación, aprobados por el usuario~\cite{especificacion}.
+
+\paragraph{LED AUTOMÁTICO (pin 65).} El LED no encendía. El usuario midió el circuito con el
+multímetro en modo diodo, con la placa mínima puesta: el LED AUTOMÁTICO (LED~5) marcó
+\SI{0.6}{\volt}, mientras que los LED que funcionan marcaron \SI{1.2}{\volt}. Sin la placa mínima,
+el LED AUTOMÁTICO encendía con normalidad. Una lectura tan baja es compatible con una unión que conduce desde el pin hacia
+tierra o hacia la alimentación, es decir, con un pin~65 dañado en la placa mínima; como el LED
+funciona sin ella, el fallo no está en la placa portadora. Se descartó el LED: \sig{contador_top} tiene el
+parámetro \sig{USAR_LED_AUTO} = 0, que deja el pin~65 en alta impedancia para no forzar un pin
+dañado. El modo se ve solo en el LED MANUAL (encendido en manual, apagado en automático).
+
+\paragraph{UART y ESP32.} El diseño \sig{prueba_uart/} hace de sonda: cuenta los flancos de las
+líneas de la UART y observa su nivel. Con él se comprobó que el pin~24 transmite bien hacia
+el FT232 y que el pin~30 recibe bien desde él (contó 250 flancos al enviar 50 caracteres
+\enquote{U}, el valor \texttt{0x55}, que alterna unos y ceros). En cambio, el pin~31, la RX del
+ESP32, estaba en 0. Como el ESP32 no estaba conectado, la línea flotaba y la FPGA la leía como 0.
+La versión~1.1 combinaba las dos líneas RX con una AND, que es correcta solo si ambas están en 1
+en reposo: con el pin~31 en 0, la AND daba 0 siempre y la FPGA no veía ningún carácter de la PC.
+Se tomaron dos medidas:
+\begin{itemize}
+  \item \emph{pull-up} débil interna en las dos entradas RX (\sig{uart_rx_pc_i} y
+    \sig{uart_rx_esp_i}), de modo que una línea desconectada quede en 1, el reposo de la UART;
+  \item \sig{USAR_ESP32} = 0: la RX usa solo la línea de la PC (pin~30) y la TX hacia el ESP32
+    (pin~28) queda en alta impedancia. El ESP32 queda descartado por ahora.
+\end{itemize}
+Con esos cambios la UART respondió por el FT232 y quedó confirmado el sentido de la UART:
+TX en el pin~24 y RX en el pin~30 (supuesto~1 de la sección~\ref{sec:supuestos}). Los bancos de
+prueba siguen instanciando \sig{USAR_LED_AUTO} = 1 y \sig{USAR_ESP32} = 1, de modo que esa lógica
+sigue verificada para cuando se reactive.
+
+\paragraph{Entradas de 5 V.} En la placa los BNC están configurados para señales de
+\SI{5}{\volt}: el BNC1 entra por la fuente~1 (pin~104) y el BNC2 por la fuente~3 (pin~101), a
+través de los desplazadores 2N7002. Las mediciones siguientes se hicieron con \cmd{CH:SRC 1 1} y
+\cmd{CH:SRC 2 3}.
+
+\subsection{Primeras mediciones con un canal}
+
+Con un generador de \SIrange{0}{4}{\volt} en el BNC1 (fuente~1) se obtuvo~\cite{seguimiento}:
+\begin{itemize}
+  \item \cmd{FREQ?} con la ventana de \SI{1}{\second}: \SI{9999.851}{\hertz}, con $N = 9999$ y
+    $M = \num{99991487}$; con \cmd{FREQ:GATE 10000}: $N = \num{99997}$, $M = \num{999984884}$,
+    \SI{9999.85}{\hertz}. Ambas son coherentes con la ecuación~\eqref{eq:reciproca}:
+    $f = N f_\text{clk}/M = 9999 \times 10^{8} / \num{99991487} = \SI{9999.851}{\hertz}$.
+  \item \cmd{GATE 1000}: \cmd{C1=10000} y \cmd{T=1.000000000}. \cmd{GATE 2000}: \num{20000}
+    contando subidas (\cmd{R}), \num{39999} contando ambos flancos (\cmd{B}) y \num{19999}
+    contando bajadas (\cmd{F}).
+  \item Conteo libre coherente: con tres canales en el mismo pin y flancos \cmd{R}, \cmd{B} y
+    \cmd{F}, cada \cmd{COUNT?} mantuvo la relación exacta 1:2:1 entre los conteos. Si los canales
+    se leyeran en instantes distintos, la relación se rompería en cuanto la señal avanzara entre
+    una lectura y otra.
+  \item \cmd{!WARN} y \cmd{!FIN} llegaron solos: el aviso antes del cierre y el final al cerrar. La alarma del bit~1 (sin
+    señal) se activó en los canales sin señal, como se espera.
+\end{itemize}
+
+\subsection{Medición con los dos BNC}
+
+Con señales de \SIrange{0}{5}{\volt} en los dos BNC (fuentes 1 y 3)~\cite{seguimiento}:
+\begin{itemize}
+  \item \cmd{FREQ?}, con ventanas de \SI{1}{\second} y de \SI{10}{\second}: BNC1 =
+    \SI{49999.221}{\hertz} y BNC2 = \SI{9999.844}{\hertz}.
+  \item Conteo de dos minutos, \cmd{GATE 120000}: \cmd{T=120.000000000}, \cmd{C1=5999906}
+    ($\SI{49999.22}{\hertz}$) y \cmd{C2=1199981} ($\SI{9999.84}{\hertz}$), sin alarmas. La
+    frecuencia equivalente es $C/t_g$, con $t_g = \SI{120}{\second}$.
+\end{itemize}
+Los dos canales quedan unos \SI{15.6}{ppm} por debajo del valor nominal del generador
+(\SI{50}{\kilo\hertz} y \SI{10}{\kilo\hertz}). Que el error relativo sea el mismo en dos
+frecuencias distintas indica que no viene de la medición de cada canal, sino de una referencia
+común: el oscilador de \SI{50}{\mega\hertz} de la placa o la base de tiempo del generador. Si el
+oscilador tiene un error relativo $\delta$ (frecuencia real $f_\text{osc}(1+\delta)$), la
+compuerta de $g\,P$ ciclos dura en realidad $t_g/(1+\delta)$ y el conteo resulta
+\begin{equation}
+  C = \frac{f_\text{in}\,t_g}{1+\delta} \approx f_\text{in}\,t_g\,(1-\delta),
+  \label{eq:error_osc}
+\end{equation}
+de modo que un error de $-\SI{15.6}{ppm}$ en la medición corresponde a un oscilador
+$\SI{15.6}{ppm}$ rápido o a un generador $\SI{15.6}{ppm}$ lento. Con estos datos no se pueden
+separar las dos causas.
+
+\subsection{Repetibilidad}
+
+Se repitió cinco veces seguidas el conteo de dos minutos (\cmd{GATE 120000}), unos
+\SI{10}{\minute} en total~\cite{seguimiento}. La tabla~\ref{tab:repetibilidad} muestra los
+resultados.
+
+\begin{table}[htbp]
+  \centering
+  \caption[Repetibilidad: cinco conteos de 120 s]{Repetibilidad: cinco conteos de
+    \SI{120}{\second} seguidos con los dos BNC (fuentes 1 y 3), sin alarmas. La frecuencia es
+    $C/\SI{120}{\second}$ y el error se calcula respecto del valor nominal del generador.}
+  \label{tab:repetibilidad}
+  \begin{tabular}{@{}lrrrr@{}}
+    \toprule
+    Medición & C1 (BNC1) & C2 (BNC2) & $f_1$ (\si{\hertz}) & $f_2$ (\si{\hertz}) \\
+    \midrule
+    1 & \num{5999904} & \num{1199981} & \num{49999.2000} & \num{9999.8417} \\
+    2 & \num{5999904} & \num{1199981} & \num{49999.2000} & \num{9999.8417} \\
+    3 & \num{5999904} & \num{1199981} & \num{49999.2000} & \num{9999.8417} \\
+    4 & \num{5999904} & \num{1199981} & \num{49999.2000} & \num{9999.8417} \\
+    5 & \num{5999904} & \num{1199981} & \num{49999.2000} & \num{9999.8417} \\
+    \midrule
+    Media & \num{5999904} & \num{1199981} & \num{49999.2000} & \num{9999.8417} \\
+    Desviación estándar & 0 & 0 & 0 & 0 \\
+    Resolución ($\pm 1$ cuenta) & \SI{0.17}{ppm} & \SI{0.83}{ppm} & & \\
+    Error respecto del nominal & & & $-\SI{16.0}{ppm}$ & $-\SI{15.8}{ppm}$ \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Las cinco mediciones dieron exactamente el mismo conteo en los dos canales: la desviación
+estándar es 0, es decir, la dispersión queda por debajo de la resolución de una cuenta
+($1/\num{5999904} = \SI{0.17}{ppm}$ en el BNC1 y $1/\num{1199981} = \SI{0.83}{ppm}$ en el BNC2).
+La deriva existe, pero es pequeña: durante esos \SI{10}{\minute}, \cmd{FREQ?} bajó de
+\SI{49999.203}{\hertz} a \SI{49999.195}{\hertz}, unos $-\SI{0.16}{ppm}$, atribuibles a la deriva
+térmica, y el conteo de la prueba anterior (\num{5999906}) difiere en 2~cuentas
+(\SI{0.33}{ppm}) del de estas cinco. Las dos cifras son coherentes entre sí y con la
+ecuación~\eqref{eq:error_osc}.
+
+\subsection{Repetibilidad no es trazabilidad}
+\label{sec:trazabilidad}
+
+El resultado anterior demuestra \textbf{repetibilidad}: en las mismas condiciones (mismo
+instrumento, misma señal, mismo operador, en un intervalo corto) el contador da el mismo
+resultado. El vocabulario internacional de metrología distingue esa propiedad de la
+\textbf{trazabilidad metrológica}, que es la propiedad de un resultado de poder relacionarse con
+una referencia (en última instancia, la definición del segundo en el SI) mediante una cadena
+ininterrumpida y documentada de calibraciones, cada una con su incertidumbre~\cite{vim2012}.
+
+Un instrumento puede ser perfectamente repetible y estar desviado: si la referencia de tiempo
+tiene un error fijo, todas las mediciones lo heredan por igual, y repetirlas no lo revela. Es lo
+que muestra la tabla~\ref{tab:repetibilidad}: dispersión nula y un error sistemático común de unos
+$-\SI{16}{ppm}$ cuyo origen (oscilador de la placa o generador) no se puede determinar con la
+información disponible. Para que las mediciones sean trazables hay que:
+\begin{enumerate}
+  \item medir con el contador una señal patrón de frecuencia conocida y trazable (por ejemplo, la
+    salida de un contador calibrado o de una referencia de \SI{10}{\mega\hertz} con certificado),
+    o comparar el contador y el generador contra un contador de referencia calibrado;
+  \item cuantificar el error del oscilador de \SI{50}{\mega\hertz} y, si se quiere, corregirlo en
+    la PC con la ecuación~\eqref{eq:error_osc};
+  \item estimar la incertidumbre combinada (cuantización de una cuenta, error y deriva del
+    oscilador, incertidumbre del patrón) y documentar la cadena de calibración.
+\end{enumerate}
+
+\pendiente{calibración del contador contra un patrón de frecuencia trazable: error del oscilador
+de \SI{50}{\mega\hertz}, su deriva con la temperatura y la incertidumbre de medición. Hasta
+entonces los resultados son repetibles, pero no trazables}
+
+\subsection{Prueba con el LCD activo}
+
+Con la versión~1.2 grabada, la UART respondió con normalidad. Una primera ráfaga de 60
+\cmd{COUNT?} seguidos con el LCD activo no dio ninguna respuesta incoherente, pero en ella las
+doce entradas no tenían señal y todos los conteos fueron 0~\cite{seguimiento}; solo mostró que la
+captura del LCD no altera el formato ni los tiempos de las respuestas.
+
+La prueba se repitió con señal~\cite{seguimiento}. Con un generador de \SI{30}{\kilo\hertz} en el
+BNC1 (fuente~1), el canal~C1 configurado con flanco de subida (\cmd{R}) y el canal~C2 con ambos
+flancos (\cmd{B}) sobre la misma entrada, se enviaron \textbf{200 \cmd{COUNT?} seguidos con el LCD
+activo}. Si los dos canales se capturan en el mismo ciclo, debe cumplirse
+\begin{equation}
+  |2\,C_1 - C_2| \le 1,
+  \label{eq:rel_rb}
+\end{equation}
+porque C2 cuenta dos flancos por periodo y C1 uno: la diferencia es 0 o 1 según el semiperiodo
+de la señal en que cae la captura, es decir, según si el último flanco de bajada ya se contó o no.
+Una captura no coherente (los canales leídos en ciclos distintos) daría diferencias mayores en
+cuanto pasaran varios flancos entre una lectura y otra. Las 200 respuestas cumplieron la
+ecuación~\eqref{eq:rel_rb}: \textbf{0 incoherentes}. Al detener con \cmd{STOP} se obtuvo
+\cmd{T=4.126508700 C1=123794 C2=247587}, con $2 \times 123794 - 247587 = 1$. Con el LCD
+refrescando la pantalla cada \SI{200}{\milli\second} y pidiendo sus propias capturas, ninguna
+respuesta de la UART quedó mezclada: el arbitraje de la sección~\ref{sec:lcd} funciona en la
+placa real, no solo en simulación (caso~m).
+
+Sobre esa misma entrada se midió además: \cmd{GATE 1000} $\to$ \num{30000};
+\cmd{FREQ?} $=$ \SI{29999.492}{\hertz}; \cmd{GATE 10000} $\to$ \num{299995} con
+\cmd{T=10.000000000}. Respecto de los \SI{30}{\kilo\hertz} nominales, la frecuencia y el conteo de
+\SI{10}{\second} quedan a $-\SI{16.9}{ppm}$ y $-\SI{16.7}{ppm}$, el mismo error común de unos
+$-\SI{16}{ppm}$ de la sección anterior.
+
+Antes, el diseño aislado \sig{prueba_lcd/} había mostrado en la pantalla
+\enquote{IBMETRO I2C:0x27} con los segundos avanzando, lo que confirma la dirección, el mapeo del
+PCF8574 y el maestro I\textsuperscript{2}C en la placa real. Con el contador integrado
+(versión~1.2), el usuario comprobó a simple vista la pantalla después del \cmd{GATE 10000}: la
+línea~1 mostraba \texttt{AUT FIN\ \ \ \ \ 10.0} (modo automático, medición terminada,
+\SI{10.0}{\second}, igual que el \cmd{T=10.000000000} de la respuesta) y la línea~2 recorría los
+canales, como se describe en la sección~\ref{sec:lcd}~\cite{seguimiento}.
+
+\subsection{Lo que falta probar en la placa}
+
+\begin{itemize}
+  \item El nivel del selector que corresponde a \enquote{manual} y la entrada del pin~73
+    (sección~\ref{sec:supuestos}).
+  \item La frecuencia máxima práctica de cada ruta de entrada (desplazadores 2N7002 y conectores
+    RJ) frente a la cota teórica de \SI{50}{\mega\hertz}.
+  \item La calibración contra un patrón trazable (sección~\ref{sec:trazabilidad}).
+  \item La alarma del PLL y el modo manual completo: medir con los pulsadores INICIO y FINAL
+    siguiendo la medición en la pantalla LCD.
+\end{itemize}
+
+\pendiente{prueba del modo manual en la placa: medir con los pulsadores INICIO y FINAL viendo la
+medición en la pantalla LCD}

@@ -1,0 +1,76 @@
+% Documentación técnica del contador de pulsos IBMETRO (FPGA EP2C5T144C8)
+% Compilar con: xelatex (2 pasadas) + biber. Ver .claude/skills/compilar-latex/SKILL.md
+\documentclass[11pt,a4paper,oneside]{report}
+
+\usepackage{fontspec}
+\usepackage[spanish,es-noshorthands,es-tabla,es-nodecimaldot]{babel}
+\usepackage[a4paper,margin=2.5cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage[table]{xcolor}
+\usepackage{booktabs,longtable,tabularx,array,multirow}
+\usepackage{siunitx}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,fit,calc,backgrounds,shapes.geometric,shadows}
+\usepackage{tikz-timing}
+\usepackage{listings}
+\usepackage{enumitem}
+\usepackage{csquotes}
+\usepackage[backend=biber,style=ieee]{biblatex}
+\addbibresource{referencias.bib}
+\usepackage[hidelinks]{hyperref}
+
+\DeclareSIUnit{\baud}{Bd}
+\sisetup{mode=match,output-decimal-marker={,},group-separator={\,},per-mode=symbol}
+
+% Marca de contenido pendiente (en rojo). Buscar "\pendiente" para listar lo que falta.
+\newcommand{\pendiente}[1]{\textcolor{red}{\textbf{[Pendiente: #1]}}}
+% Nombres de señales, módulos y comandos en monoespaciada
+\newcommand{\sig}[1]{\texttt{\detokenize{#1}}}
+\newcommand{\cmd}[1]{\texttt{\detokenize{#1}}}
+
+\lstdefinestyle{sesion}{
+  basicstyle=\ttfamily\small,
+  columns=fullflexible,
+  keepspaces=true,
+  frame=single,
+  framerule=0.4pt,
+  rulecolor=\color{black!40},
+  backgroundcolor=\color{black!3},
+  breaklines=true,
+  xleftmargin=0.5em,xrightmargin=0.5em,
+  literate={ñ}{{\~n}}1 {á}{{\'a}}1 {é}{{\'e}}1 {í}{{\'i}}1 {ó}{{\'o}}1 {ú}{{\'u}}1
+}
+
+\setlength{\parskip}{0.4em}
+\setlength{\emergencystretch}{3em}
+\renewcommand{\arraystretch}{1.15}
+
+\title{\textbf{Contador de pulsos multicanal con captura coherente\\
+  en FPGA Cyclone~II para la placa IBMETRO}\\[1em]
+  \large Documentación técnica: teoría, hardware, arquitectura, protocolo, verificación\\
+  y pruebas en la placa}
+\author{\pendiente{autor e institución}}
+\date{Diseño según la especificación v1.2 --- 22 de diciembre de 2026}
+
+\begin{document}
+
+\maketitle
+\tableofcontents
+\listoffigures
+\listoftables
+
+\include{capitulos/01_introduccion}
+\include{capitulos/02_marco_teorico}
+\include{capitulos/03_hardware}
+\include{capitulos/04_arquitectura}
+\include{capitulos/05_protocolo}
+\include{capitulos/06_verificacion}
+\include{capitulos/07_conclusiones}
+
+\appendix
+\include{capitulos/A_usb_blaster}
+
+\printbibliography[heading=bibintoc,title={Referencias}]
+
+\end{document}

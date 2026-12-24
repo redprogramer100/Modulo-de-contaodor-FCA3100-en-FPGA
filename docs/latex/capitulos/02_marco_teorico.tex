@@ -1,0 +1,411 @@
+\chapter{Marco teórico}
+\label{cap:marco}
+
+Este capítulo reúne la teoría en la que se apoyan las decisiones de diseño: cómo entra una señal
+asíncrona a un sistema síncrono sin perder ni duplicar flancos, qué error tiene cada técnica de
+conteo, cómo se filtran pulsos espurios y cómo se leen varios contadores a la vez sin que el
+resultado esté adelantado ni atrasado. En cada punto se compara con los instrumentos de
+referencia, el Tektronix FCA3000~\cite{tek_fca3000_um} y la serie NI X~\cite{ni_xseries}.
+
+En todo el diseño hay un solo dominio de reloj: $f_\text{clk} = \SI{100}{\mega\hertz}$
+($T_\text{clk} = \SI{10}{\nano\second}$), obtenido con el PLL de la FPGA a partir del oscilador de
+\SI{50}{\mega\hertz} de la placa~\cite{especificacion}. Contadores, temporizadores, registros y UART
+usan ese reloj. Las únicas señales asíncronas son las entradas: pulsos, línea RX y pulsadores.
+
+%----------------------------------------------------------------------------------------------
+\section{Metaestabilidad y sincronizador de dos flip-flops}
+\label{sec:metaestabilidad}
+
+\subsection{El fenómeno}
+
+Un flip-flop garantiza su salida solo si el dato está estable durante la ventana
+$[t_\text{su}, t_\text{h}]$ alrededor del flanco de reloj. Una señal externa, como un pulso que
+llega por un BNC, no guarda ninguna relación de fase con el reloj, así que tarde o temprano cambia
+dentro de esa ventana. Entonces el flip-flop puede quedar un tiempo indeterminado en un estado
+intermedio (\emph{metaestable}) antes de decidirse por 0 o 1~\cite{ginosar2011,altera_wp01082}.
+Si la lógica que sigue lee ese valor antes de que se resuelva, dos destinos pueden ver valores
+distintos: un contador podría contar un flanco dos veces o ninguna.
+
+La probabilidad de que la metaestabilidad dure más que un tiempo $t$ decae de forma exponencial
+con constante $\tau$, que depende de la tecnología del flip-flop. De ahí sale la expresión clásica
+del tiempo medio entre fallos de un sincronizador~\cite{ginosar2011}:
+\begin{equation}
+  \text{MTBF} = \frac{e^{\,t_r/\tau}}{T_W \, f_\text{clk} \, f_d}
+  \label{eq:mtbf}
+\end{equation}
+donde $t_r$ es el tiempo de resolución disponible (el tiempo que se le deja al primer flip-flop para
+decidirse antes de que el segundo lo muestree), $T_W$ es la ventana de captura del flip-flop (un
+parámetro de la tecnología), $f_\text{clk}$ es la frecuencia del reloj de muestreo y $f_d$ la tasa
+de cambios de la señal asíncrona.
+
+\subsection{Sincronizador de dos etapas}
+
+El remedio estándar es colocar dos flip-flops en cascada, sin lógica entre ellos, antes de que la
+señal se use en cualquier otro lugar (figura~\ref{fig:cronograma}). El primero puede quedar
+metaestable; el segundo lo muestrea un periodo completo después, de modo que
+\begin{equation}
+  t_r \approx T_\text{clk} - t_\text{co} - t_\text{su} - t_\text{ruta},
+  \label{eq:tr}
+\end{equation}
+y, como $t_r$ aparece en el exponente de~\eqref{eq:mtbf}, cada etapa adicional multiplica el MTBF
+por $e^{T_\text{clk}/\tau}$. Con \SI{100}{\mega\hertz} y entradas de hasta $f_d \approx
+\SI{50}{\mega\hertz}$, los dos flip-flops deben colocarse juntos (sin lógica ni rutas largas entre
+ellos) para maximizar $t_r$.
+
+El cálculo numérico de~\eqref{eq:mtbf} requiere $\tau$ y $T_W$ de la familia, que no figuran en
+las fuentes del proyecto. Quartus~II~13.0 tampoco lo calcula: el analizador de tiempos informa que
+la orden \sig{report_metastability} no está disponible para Cyclone~II (mensaje
+332001)~\cite{quartus_informes}. Por eso el diseño se limita a aplicar las reglas que maximizan
+$t_r$: dos flip-flops seguidos, marcados con \sig{synthesis preserve} para que la síntesis no los
+fusione, sin lógica entre ellos, y con la identificación automática de sincronizadores activada en
+el proyecto (\sig{SYNCHRONIZER_IDENTIFICATION AUTO}).
+
+El NI X Series usa el mismo principio: en el \enquote{100 MHz Source Mode} sincroniza las señales
+con el flanco de subida del reloj y \enquote{cuenta en el tercer flanco de subida}; los flancos
+se encauzan (\emph{pipeline}) de modo que no se pierden cuentas~\cite[p.~7-47]{ni_xseries}. El
+diseño de este proyecto sigue el mismo esquema con una etapa más, que registra el pulso de flanco
+para cortar el camino crítico hacia los contadores (sección~\ref{sec:timing}); la desviación quedó
+aceptada en la especificación~\cite{especificacion,seguimiento}:
+
+\begin{enumerate}
+  \item flanco~1: el primer flip-flop (\sig{s1}) muestrea la entrada;
+  \item flanco~2: el segundo flip-flop (\sig{s2}) copia a \sig{s1};
+  \item flanco~3: el registro \sig{prev} guarda el valor anterior del nivel y el registro
+    \sig{pulso} toma \sig{nivel & ~prev} (subida), \sig{~nivel & prev} (bajada) o su OR (ambos);
+    \sig{pulso} vale 1 durante un ciclo;
+  \item flanco~4: el contador suma uno.
+\end{enumerate}
+
+La latencia entre el cambio en la entrada y el incremento es de 3 a 4 ciclos (entre
+\SIrange{30}{40}{\nano\second}, según la fase del cambio respecto del reloj) y es la \emph{misma
+en todos los canales}. Por eso no afecta a la coherencia entre canales: todos los contadores
+están desplazados en el tiempo exactamente igual. La incertidumbre de fase, de hasta un periodo,
+es la cuantización inevitable de cualquier sistema muestreado a \SI{100}{\mega\hertz}.
+
+\begin{figure}[htbp]
+  \centering
+  \begin{tikztimingtable}[timing/slope=0.1, timing/coldist=2pt, xscale=1.05, yscale=1.1,
+      timing/d/text/.style={font=\scriptsize}]
+    \sig{clk}       & L H L H L H L H L H L H L H L \\
+    \sig{in} (asíncrona) & 2.6L 8H 4.4L \\
+    \sig{s1} (FF1)  & 3L 8H 4L \\
+    \sig{s2} (FF2)  & 5L 8H 2L \\
+    \sig{prev}      & 7L 8H \\
+    \sig{pulso}     & 7L 2H 6L \\
+    \sig{cnt}       & 9D{$n$} 6D{$n{+}1$} \\
+    \sig{snap}      & 9L 2H 4L \\
+    \sig{cnt_snap}  & 11D{$m$} 4D{$n{+}1$} \\
+    \extracode
+      \begin{pgfonlayer}{background}
+        \vertlines[black!25,dashed]{3,5,7,9,11,13}
+      \end{pgfonlayer}
+      \node[font=\scriptsize,above] at (3,1.0) {1.º};
+      \node[font=\scriptsize,above] at (5,1.0) {2.º};
+      \node[font=\scriptsize,above] at (7,1.0) {3.º};
+      \node[font=\scriptsize,above] at (9,1.0) {4.º};
+      \node[font=\scriptsize,above] at (11,1.0) {5.º};
+  \end{tikztimingtable}
+  \caption[Cronograma entrada, sincronizador, flanco, contador y captura]{Cronograma de un
+    canal: la entrada asíncrona \sig{in} cambia entre dos flancos de reloj; \sig{s1} la muestrea
+    en el 1.º flanco, \sig{s2} en el 2.º, el detector registra \sig{pulso} en el 3.º y el
+    contador suma en el 4.º flanco (el \enquote{100 MHz Source Mode} del NI X
+    Series~\cite[p.~7-47]{ni_xseries} suma en el 3.º; aquí hay un registro más). Un pulso
+    \sig{snap} copia en el 5.º flanco el valor del contador al registro sombra \sig{cnt_snap};
+    en el mismo flanco se copian todos los canales y el tiempo transcurrido.}
+  \label{fig:cronograma}
+\end{figure}
+
+\subsection{Frecuencia máxima de entrada}
+
+Para que un nivel alto o bajo sea visto con seguridad por el sincronizador debe durar al menos
+un periodo de reloj más el margen de $t_\text{su} + t_\text{h}$. Por eso la entrada debe tener cada
+nivel con una duración mayor que $T_\text{clk} = \SI{10}{\nano\second}$, lo que da una cota
+teórica de $f_\text{in} < f_\text{clk}/2 = \SI{50}{\mega\hertz}$ para una señal cuadrada.
+\pendiente{frecuencia máxima práctica medida, incluida la limitación de los desplazadores de nivel
+2N7002 y de los conectores RJ}
+
+Las mismas reglas valen para la línea RX de la UART y para los pulsadores: cada una pasa por su
+propio sincronizador de dos flip-flops antes de usarse.
+
+%----------------------------------------------------------------------------------------------
+\section{Conteo directo frente a conteo recíproco}
+\label{sec:reciproco}
+
+\subsection{Conteo directo con compuerta}
+
+El frecuencímetro simple abre una compuerta de duración $t_g$ que no guarda relación con la
+señal y cuenta los flancos $N$ que caen dentro. La frecuencia estimada es $\hat f = N/t_g$. Como
+la compuerta puede abrirse y cerrarse en cualquier fase de la señal, el número de flancos
+contados varía en $\pm 1$ respecto de $f\,t_g$~\cite[p.~31]{tek_fca3000_um}:
+\begin{equation}
+  N = f\,t_g \pm 1
+  \quad\Longrightarrow\quad
+  \left|\frac{\Delta f}{f}\right|_\text{directo} = \frac{1}{f\,t_g}.
+  \label{eq:directo}
+\end{equation}
+El error relativo depende de la frecuencia medida: es pequeño para señales rápidas y grande para
+señales lentas. Por ejemplo, con $t_g = \SI{1}{\second}$, una señal de \SI{1}{\kilo\hertz} se mide
+con un error de $10^{-3}$, y una de \SI{10}{\mega\hertz} con $10^{-7}$.
+
+Esta técnica es la correcta para \emph{totalizar} (contar eventos), que es justamente el uso del
+conteo por compuerta de este proyecto (sección~\ref{sec:compuerta}): allí no interesa la
+frecuencia sino el número exacto de pulsos que llegaron mientras la compuerta estuvo abierta.
+
+\subsection{Conteo recíproco sincronizado con la entrada}
+
+El FCA3000 sincroniza el inicio de la compuerta real con el primer evento de disparo de la
+entrada después de abrir la ventana de medición, y el final con el primer evento después de que
+vence el tiempo programado. Así cuenta un número \emph{entero} de ciclos de la entrada, $N$, y
+mide a la vez la duración real de la compuerta, $t_g$~\cite[p.~31]{tek_fca3000_um}. Con $t_g$
+medido como $M$ ciclos de un reloj de referencia de frecuencia $f_\text{clk}$:
+\begin{equation}
+  \hat f = \frac{N}{t_g} = \frac{N\, f_\text{clk}}{M}.
+  \label{eq:reciproca}
+\end{equation}
+Ahora $N$ no tiene error (son ciclos completos), y el único error de cuantización está en $M$:
+los flancos de inicio y de fin se registran, cada uno, en el siguiente flanco del reloj, de modo que
+$M$ tiene una incertidumbre de $\pm 1$ ciclo. El error relativo es
+\begin{equation}
+  \left|\frac{\Delta f}{f}\right|_\text{recíproco} = \frac{1}{M} \approx \frac{1}{f_\text{clk}\,t_g},
+  \label{eq:error_reciproco}
+\end{equation}
+que \emph{no depende de la frecuencia medida}. Con $f_\text{clk} = \SI{100}{\mega\hertz}$ y
+$t_g = \SI{1}{\second}$ resulta $1/(10^{8}\cdot 1) = 10^{-8}$. Con $t_g = \SI{100}{\milli\second}$
+resulta $10^{-7}$. Comparando~\eqref{eq:directo} con~\eqref{eq:error_reciproco}, el conteo recíproco
+es mejor para toda frecuencia de entrada menor que $f_\text{clk}$, es decir, en todo el intervalo
+útil de este contador.
+
+En la FPGA la latencia del sincronizador (sección~\ref{sec:metaestabilidad}) es la misma para el
+flanco de inicio y para el de fin, así que se cancela al restar: no introduce error en $M$.
+
+\subsection{Comparación con el FCA3000}
+
+El FCA3000 hace lo mismo pero, además del conteo digital con su reloj de \SI{100}{\mega\hertz}
+(resolución de \SI{10}{\nano\second}), mide con interpoladores analógicos el tiempo entre cada
+evento de disparo y el siguiente pulso de reloj. Así reduce la resolución de $\pm 1$ pulso de reloj
+(\SI{10}{\nano\second}) a \SI{100}{\pico\second} en la serie FCA3000 y \SI{50}{\pico\second} en la
+FCA3100~\cite[p.~vii]{tek_fca3000_um}. Su error relativo de cuantización es
+\SI{100}{\pico\second}$/t_g$~\cite[pp.~31,~87]{tek_fca3000_um}, que con $t_g = \SI{1}{\second}$
+vale $10^{-10}$.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Error relativo de cuantización de la medición de frecuencia}
+  \label{tab:error_frecuencia}
+  \begin{tabular}{@{}lccc@{}}
+    \toprule
+    Técnica & Resolución de $t_g$ & $t_g = \SI{0.1}{\second}$ & $t_g = \SI{1}{\second}$ \\
+    \midrule
+    Directa, $f = \SI{1}{\kilo\hertz}$ & --- & $10^{-2}$ & $10^{-3}$ \\
+    Directa, $f = \SI{10}{\mega\hertz}$ & --- & $10^{-6}$ & $10^{-7}$ \\
+    Recíproca, este diseño (\SI{100}{\mega\hertz}) & \SI{10}{\nano\second} & $10^{-7}$ & $10^{-8}$ \\
+    Recíproca, FCA3000 (interpolado) & \SI{100}{\pico\second} & $10^{-9}$ & $10^{-10}$ \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+El diseño queda, por lo tanto, dos órdenes de magnitud por debajo del FCA3000 en resolución de
+cuantización (\SI{10}{\nano\second} frente a \SI{100}{\pico\second}), sin interpoladores
+analógicos, que no existen en la FPGA. Para muchas aplicaciones de metrología de pulsos esto
+basta, y con $t_g = \SI{1}{\second}$ el error de $10^{-8}$ suele quedar por debajo de la exactitud
+del propio oscilador de la placa. En la placa ensayada, la medición de dos frecuencias distintas
+dio el mismo error relativo, de unos $-\SI{16}{ppm}$, atribuible al oscilador o al generador
+(sección~\ref{sec:placa}): tres órdenes de magnitud por encima del error de cuantización.
+\pendiente{tolerancia y estabilidad (ppm) del oscilador de \SI{50}{\mega\hertz} de la placa
+mínima según su hoja de datos o su calibración; es la cota real de la exactitud en frecuencia y en
+tiempo}
+
+\subsection{Ventana de medición en este diseño}
+
+Siguiendo el FCA3000, cada canal usa una ventana global de \cmd{FREQ:GATE} milisegundos (por
+defecto \SI{1000}{\milli\second}). Dentro de la ventana, la medición de cada canal empieza en el
+primer flanco activo y termina en el último. Se guardan $N$ (periodos completos entre ambos
+flancos) y $M$ (ciclos de reloj entre ellos), y la frecuencia sale de~\eqref{eq:reciproca}. Si un
+canal tuvo menos de dos flancos en la ventana, la frecuencia no está definida y se informa
+\cmd{NAN}. Todos los canales cierran su ventana en el mismo tic, así que los $N$ y $M$ que se leen
+son de la misma ventana (lectura coherente). Como en el FCA3000, salvo para frecuencias muy
+bajas, la compuerta real $t_g$ y la ventana programada son casi iguales~\cite[p.~31]{tek_fca3000_um}.
+
+La ventana se programa entre 1 y \SI{40000}{\milli\second}; un valor mayor responde
+\cmd{ERR 2} (especificación~v1.1, §8 y §11.3)~\cite{especificacion}. El límite sale del ancho de
+los registros: $N$ y $M$ son de 32~bits, y $M$ se obtiene como la diferencia, módulo $2^{32}$,
+entre dos marcas de un contador de tiempo libre de 32~bits. Esa diferencia solo es correcta
+mientras el intervalo entre el primer y el último flanco sea menor que
+\begin{equation}
+  2^{32}\,T_\text{clk} = \frac{2^{32}}{\SI{100}{\mega\hertz}} \approx \SI{42.9}{\second},
+  \label{eq:limite_m}
+\end{equation}
+como advierte el encabezado de \sig{rtl/medidor_frec.v}. Con la ventana máxima de
+\SI{40000}{\milli\second}, $M \le 4\times 10^{9} < 2^{32} \approx 4{,}29\times 10^{9}$, y queda un
+margen de unos \SI{2.9}{\second} (\SI{7}{\percent}), que cubre con holgura el milisegundo extra que
+puede durar una ventana tras un cambio de configuración. $N$ tampoco se desborda, porque
+$N \le M$. Durante el desarrollo el límite fue de \SI{65535}{\milli\second}; al documentar se
+detectó que con ventanas de más de \SI{42.9}{\second} $M$ se desbordaba, y la especificación se
+corrigió a \SI{40000}{\milli\second}~\cite{seguimiento}.
+
+Cambiar la ventana (\cmd{FREQ:GATE}) o la configuración de un canal (\cmd{CH:SRC},
+\cmd{CH:EDGE}, \cmd{CH:FILT}) descarta la ventana en curso en todos los canales a la vez y abre una
+nueva, que dura entre \cmd{FREQ:GATE} y \cmd{FREQ:GATE}${}+1$~ms. Hasta que esa ventana cierra,
+\cmd{FREQ?} sigue devolviendo la ventana anterior completa, nunca una mezcla de dos
+configuraciones (§11.6)~\cite{especificacion}.
+
+%----------------------------------------------------------------------------------------------
+\section{Filtro digital de N muestras}
+\label{sec:filtro}
+
+Las entradas industriales (RJ, cables largos) pueden traer rebotes o espurios más cortos que el
+pulso útil. Las tarjetas NI X Series tienen en cada entrada PFI un filtro programable: la entrada
+se muestrea en cada flanco de un reloj de filtro y una transición solo se propaga cuando se ha
+visto el nuevo nivel en $N$ muestras consecutivas~\cite[p.~8-4]{ni_xseries}. El diseño adopta el
+mismo filtro, después del sincronizador, con el reloj de \SI{100}{\mega\hertz} y $N$ programable
+por canal entre 0 (sin filtro) y 255 con el comando \cmd{CH:FILT}.
+
+Un pulso de ancho $w$ contiene $\lfloor w/T_\text{clk}\rfloor$ o $\lceil w/T_\text{clk}\rceil$
+muestras según su fase. Por lo tanto:
+\begin{align}
+  w \ge N\,T_\text{clk} &\;\Longrightarrow\; \text{el pulso siempre pasa,} \label{eq:filtro_pasa}\\
+  w \le (N-1)\,T_\text{clk} &\;\Longrightarrow\; \text{el pulso nunca pasa,} \label{eq:filtro_no}
+\end{align}
+que son exactamente las dos columnas de la tabla~8-1 del NI~\cite[p.~8-5]{ni_xseries} para el
+filtro configurable: el pulso garantizado que pasa mide $N$/\emph{timebase} y el que con
+seguridad no pasa, $(N-1)$/\emph{timebase}. La
+tabla~\ref{tab:filtros} compara los ajustes del NI con los alcanzables en este diseño.
+
+\begin{table}[htbp]
+  \centering
+  \caption[Filtros digitales: NI X Series frente a este diseño]{Filtros digitales: ajustes del
+    NI X Series (tabla 8-1 de~\cite{ni_xseries}) y equivalente en este diseño
+    ($f_\text{clk} = \SI{100}{\mega\hertz}$)}
+  \label{tab:filtros}
+  \begin{tabular}{@{}lcccc@{}}
+    \toprule
+    Ajuste NI & Reloj de filtro & $N$ & Pasa si $w \ge$ & No pasa si $w \le$ \\
+    \midrule
+    \enquote{90 ns (short)}    & \SI{100}{\mega\hertz} & 9   & \SI{90}{\nano\second} & \SI{80}{\nano\second} \\
+    \enquote{5.12 µs (medium)} & \SI{100}{\mega\hertz} & 512 & \SI{5.12}{\micro\second} & \SI{5.11}{\micro\second} \\
+    \enquote{2.56 ms (high)}   & \SI{100}{\kilo\hertz} & 256 & \SI{2.56}{\milli\second} & \SI{2.55}{\milli\second} \\
+    \midrule
+    Este diseño, \cmd{CH:FILT 9}   & \SI{100}{\mega\hertz} & 9   & \SI{90}{\nano\second} & \SI{80}{\nano\second} \\
+    Este diseño, \cmd{CH:FILT 255} & \SI{100}{\mega\hertz} & 255 & \SI{2.55}{\micro\second} & \SI{2.54}{\micro\second} \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+El ajuste \enquote{short} del NI se reproduce exactamente con $N = 9$. Los ajustes
+\enquote{medium} y \enquote{high} quedan fuera del intervalo de 8~bits (máximo
+\SI{2.55}{\micro\second}); para filtrar rebotes de contactos mecánicos haría falta un reloj de
+filtro preescalado, que queda como mejora futura. Los pulsadores de la placa no usan este filtro
+sino un antirrebote propio de \SI{20}{\milli\second} (sección~\ref{sec:botones}).
+
+Consecuencias del filtro que hay que tener en cuenta:
+\begin{itemize}
+  \item \textbf{Latencia}: el filtro retrasa la señal $N$ ciclos. Si todos los canales tienen el
+    mismo $N$, la coherencia entre canales no cambia; si tienen $N$ distintos, el canal $i$ queda
+    desplazado $(N_i - N_j)\,T_\text{clk}$ respecto del canal $j$. Esto se debe considerar al
+    comparar conteos de canales con filtros distintos.
+  \item \textbf{Frecuencia máxima}: ambos niveles deben durar al menos $N\,T_\text{clk}$, así que
+    para una señal cuadrada $f_\text{máx} = 1/(2N\,T_\text{clk})$: \SI{5.56}{\mega\hertz} con
+    $N = 9$ y \SI{196}{\kilo\hertz} con $N = 255$.
+  \item \textbf{Fluctuación (\emph{jitter})}: el NI advierte que el filtro introduce una
+    fluctuación máxima de un periodo de su reloj~\cite[p.~8-5]{ni_xseries}. Aquí es de
+    \SI{10}{\nano\second}, la misma cuantización que ya introduce el sincronizador.
+\end{itemize}
+
+%----------------------------------------------------------------------------------------------
+\section{Captura coherente multicanal}
+\label{sec:snap}
+
+\subsection{El problema de leer un contador que sigue contando}
+
+Una respuesta completa a \cmd{COUNT?} (\cmd{CNT T=...} seguida de los cuatro conteos) tiene
+hasta unos 93 caracteres: 6 de \cmd{CNT T=}, hasta 17 del tiempo, hasta 17 por canal
+(\cmd{ Cn=} y hasta 13 dígitos, porque $2^{40} < 10^{13}$) y el CRLF. A \SI{115200}{\baud}~8N1
+(10~bits por carácter, \SI{86.8}{\micro\second}) tarda hasta unos \SI{8}{\milli\second} en salir.
+Si la conversión a decimal leyera los contadores en vivo, C1 se tomaría en un instante y C4
+milisegundos después; y un contador de 40~bits podría leerse con parte de sus dígitos antes y
+parte después de un acarreo. Ese es el defecto del código anterior del proyecto.
+
+\subsection{El reloj de muestreo del NI X Series}
+
+En el conteo de flancos con búfer (\enquote{Buffered Sample Clock Edge Counting}) del NI, el
+contador cuenta desde que se arma y su valor se \emph{muestrea} en cada flanco activo de un
+reloj de muestreo (\emph{sample clock}) y se guarda en una FIFO, de donde se transfiere por DMA.
+Los valores son acumulados desde el armado: el reloj de muestreo no pone el contador en
+cero~\cite[pp.~7-4,~7-5]{ni_xseries}. Cuando varios contadores comparten el mismo reloj de muestreo,
+todos se muestrean en el mismo instante.
+
+\subsection{La captura \texttt{snap} de este diseño}
+
+El diseño aplica la misma idea con un único reloj de muestreo para todos los canales:
+
+\begin{itemize}
+  \item Un pulso \sig{snap} de un ciclo copia, \emph{en el mismo flanco de reloj}, los
+    contadores de 40~bits de todos los canales, el contador de tiempo transcurrido de 48~bits y
+    los milisegundos restantes de la compuerta a registros sombra (\sig{cnt_snap}, \sig{t_snap},
+    \sig{rest_ms_snap}).
+  \item El \sig{snap} se genera con una latencia fija de 5~ciclos (\SI{50}{\nano\second}) después
+    de que el receptor UART decide el bit de parada del fin de línea (CR o LF) de
+    \emph{cualquier} comando no vacío (especificación~v1.1, §11.4)~\cite{especificacion}. El
+    instante de la medición queda fijado por la llegada del comando, no por cuándo el intérprete
+    termina de procesarlo ni por cuándo sale la respuesta.
+  \item La conversión a decimal y la transmisión leen solo los registros sombra, a través del
+    puerto de lectura del núcleo (sección~\ref{sec:puerto_lectura}). El intérprete no da otro
+    \sig{snap} hasta terminar la respuesta, así que los registros sombra no cambian mientras se
+    imprimen. La respuesta tarda milisegundos, pero describe el instante del
+    \sig{snap}, y la marca \cmd{T=} dice cuál es ese instante con resolución de
+    \SI{10}{\nano\second}.
+\end{itemize}
+
+La diferencia con el NI es que el reloj de muestreo no es periódico sino que lo da cada comando
+(una muestra por consulta), y que no hay FIFO de muestras: se guarda la última. Lo esencial es
+igual: un solo flanco de captura para todos los contadores, contadores que no se detienen ni se
+borran al capturar, y lectura posterior sin prisa de un valor congelado. Los pulsos que estén en
+el sincronizador en el momento del \sig{snap} (los tres o cuatro últimos ciclos) se cuentan en la
+captura siguiente; nunca se pierden, porque el contador sigue sumando.
+
+%----------------------------------------------------------------------------------------------
+\section{Compuerta de tiempo exacta}
+\label{sec:compuerta}
+
+El conteo por tiempo (\cmd{GATE <ms>}) es un totalizador con compuerta temporizada, como el
+\enquote{Totalize} con armado del FCA3100~\cite[pp.~59--60]{tek_fca3000_um}. Para que la duración
+sea exacta:
+
+\begin{itemize}
+  \item El temporizador de la compuerta cuenta ciclos del reloj de \SI{100}{\mega\hertz}. Una
+    compuerta de $g$ milisegundos dura exactamente $K = g\cdot 10^{5}$ ciclos, es decir,
+    $t_g = K\,T_\text{clk}$ sin error de cuantización respecto del reloj.
+  \item El preescalador de \SI{1}{\milli\second} se pone en cero en el ciclo de apertura. Así se
+    evita el error de hasta \SI{1}{\second} del código anterior, cuyo tic de \SI{1}{\hertz} no
+    estaba alineado con el arranque.
+  \item La compuerta se abre en el mismo ciclo para todos los canales de la máscara (un ciclo
+    después de aceptar la orden) y se cierra también en el mismo ciclo para todos: en ese flanco
+    los contadores quedan detenidos y el tiempo transcurrido se copia a \sig{t_fin}. Como los
+    contadores ya no cambian, sus valores se copian después, uno por ciclo, a la memoria de
+    valores finales (sección~\ref{sec:finales}) sin alterar el resultado. Ni la latencia de la
+    UART ni la del intérprete influyen en la duración.
+  \item Opcionalmente se espera un retardo (\cmd{GATE:DEL}) antes de abrir y se emite un aviso
+    \cmd{!WARN} cuando faltan \cmd{GATE:WARN} milisegundos. Al cerrar, el FPGA envía por iniciativa
+    propia el mensaje \cmd{!FIN} con los valores finales exactos.
+\end{itemize}
+
+Como la compuerta no está sincronizada con las entradas (es un totalizador, no un frecuencímetro),
+el número de pulsos de una señal periódica de frecuencia $f$ es $f\,t_g \pm 1$, según la fase. Si
+la señal está en fase con la apertura, el resultado es exactamente $f\,t_g$; esta es una de las
+pruebas de la verificación (capítulo~\ref{cap:verificacion}). La exactitud absoluta de $t_g$ es la
+del oscilador de la placa.
+
+\subsection{Alcance de los registros}
+
+Con contadores de 40~bits, a la frecuencia máxima teórica de \SI{50}{\mega\hertz} el desborde
+llega a los $2^{40}/(5\times 10^{7}) \approx \SI{21990}{\second}$ (unas 6,1~horas); a
+\SI{1}{\mega\hertz}, a unos 12,7~días. Un desborde activa la alarma correspondiente. El tiempo
+transcurrido, de 48~bits en ciclos de \SI{10}{\nano\second}, alcanza
+$2^{48}\cdot\SI{10}{\nano\second} \approx \SI{2.81e6}{\second}$ (unos 32,6~días).
+
+Para que el tiempo de 48~bits no se desborde nunca, la especificación~v1.1 limita la compuerta
+(\cmd{GATE}) y el retardo (\cmd{GATE:DEL}) a \SI{2592000000}{\milli\second}, es decir,
+30~días (§11.3)~\cite{especificacion}; un valor mayor responde \cmd{ERR 2}. El intérprete
+comprueba el límite mientras recibe los dígitos y descarta el número en cuanto supera
+$259\,200\,000$ antes del último dígito, de modo que el producto por 10 de 32~bits nunca se
+desborda.

@@ -1,0 +1,462 @@
+\chapter{Protocolo de comunicación y manual de comandos}
+\label{cap:protocolo}
+
+Este capítulo es el manual de uso del contador desde una PC. Describe el formato
+de las líneas, cada comando con su respuesta, los mensajes que el FPGA envía por iniciativa propia,
+los LED, los pulsadores y la pantalla LCD. La fuente es la especificación~\cite{especificacion}, §8, §9 y §11 (la versión~1.1, que manda
+sobre las anteriores); el comportamiento descrito está comprobado en la simulación del
+capítulo~\ref{cap:verificacion}. La sintaxis
+se inspira en los comandos SCPI del FCA3000 (por ejemplo \cmd{*IDN?} y la subordinación con dos
+puntos, como \cmd{CALCulate:TOTalize:TYPE})~\cite{tek_fca3000_pm}, pero es más sencilla.
+
+\section{Capa física y formato de línea}
+
+\begin{itemize}
+  \item UART asíncrona, \SI{115200}{\baud}, 8~bits de datos, sin paridad, 1~bit de parada (8N1).
+    El receptor sobremuestrea $16\times$ con voto mayoritario.
+  \item En la versión actual (\sig{USAR_ESP32} = 0) la RX de la FPGA es solo la línea de la PC
+    (FT232RL, pin~30) y la respuesta sale solo por el pin~24; la TX hacia el ESP32 (pin~28) queda
+    en alta impedancia (§11.8, sección~\ref{sec:placa_cambios}). Con \sig{USAR_ESP32} = 1, la RX es
+    el AND de la línea de la PC y la del ESP32 (J23-4, pin~31): en reposo ambas están en 1, así
+    que cualquiera de los dos puede enviar comandos, pero no a la vez, y la respuesta sale por los
+    dos transmisores (pines 24 y 28). Ambas entradas RX tienen \emph{pull-up} débil interna.
+  \item Texto ASCII, un comando por línea. La línea termina en CR, LF o CRLF. Las líneas vacías
+    (o solo con espacios) se ignoran y no generan captura. No se distinguen mayúsculas de minúsculas. La línea admite hasta 63~caracteres.
+  \item Los argumentos se separan con espacios. Los números son decimales sin signo de 32~bits.
+  \item \textbf{Lista de canales}: dígitos del 1 al 4 (1 a \sig{NUM_CH}) separados por comas,
+    sin espacios (\cmd{1,3}). Si se omite, se usa la máscara vigente (por defecto, los cuatro
+    canales). Un canal fuera de intervalo, una coma doble o una lista vacía dan \cmd{ERR 2}.
+  \item Se pueden enviar varias líneas seguidas sin esperar la respuesta: la FIFO de recepción
+    guarda hasta 512~B y las líneas se atienden en orden.
+  \item Las respuestas terminan en CRLF. Las órdenes que no devuelven datos responden \cmd{OK}.
+\end{itemize}
+
+\subsection{Formato de los números}
+
+\begin{itemize}
+  \item Tiempo \cmd{T}: segundos con 9~decimales y punto decimal (\cmd{T=1.000000000}); la
+    resolución es de \SI{1}{\nano\second} en el texto y de \SI{10}{\nano\second} en la medición.
+  \item Frecuencia: hercios con 3~decimales (\cmd{FRQ1=1000000.000}).
+  \item Conteos: decimal sin ceros a la izquierda. Los canales que no están en la máscara de la
+    medición informan 0.
+  \item Alarmas: 8~dígitos binarios, del bit~7 al bit~0 (\cmd{ALM 00001000}).
+\end{itemize}
+
+\subsection{Errores}
+
+Un comando que no se puede ejecutar responde \cmd{ERR <n>} y no cambia nada
+(tabla~\ref{tab:errores}). Si hay varios motivos de error, se informa el primero en el orden 5,
+1, 2, 3, 4. Un error de comando enciende un destello de \SI{200}{\milli\second} en el LED ERROR y
+activa la alarma~3.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Códigos de error}
+  \label{tab:errores}
+  \begin{tabular}{@{}cl@{}}
+    \toprule
+    Código & Significado \\
+    \midrule
+    \cmd{ERR 1} & Comando desconocido \\
+    \cmd{ERR 2} & Argumento inválido (fuera de intervalo, canal inexistente, falta un argumento) \\
+    \cmd{ERR 3} & No permitido en modo manual \\
+    \cmd{ERR 4} & Ocupado: ya hay una medición en curso (estado ARM o CONT) \\
+    \cmd{ERR 5} & Línea demasiado larga (más de 63 caracteres) \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\section{Resumen de comandos}
+
+La tabla~\ref{tab:comandos} resume todos los comandos. Los argumentos entre \cmd{<>} son
+obligatorios y los que están entre \cmd{[]} son opcionales.
+
+{\small
+\begin{longtable}{@{}>{\raggedright\arraybackslash}p{3.3cm}>{\raggedright\arraybackslash}p{5.6cm}>{\raggedright\arraybackslash}p{6.1cm}@{}}
+  \caption{Juego de comandos}
+  \label{tab:comandos}\\
+  \toprule
+  Comando & Respuesta & Efecto \\
+  \midrule
+  \endfirsthead
+  \multicolumn{3}{@{}l}{\emph{(continuación)}}\\
+  \toprule
+  Comando & Respuesta & Efecto \\
+  \midrule
+  \endhead
+  \bottomrule
+  \endfoot
+  \multicolumn{3}{@{}l}{\textbf{Generales}}\\
+  \cmd{*IDN?} & \cmd{IBMETRO,CONTADOR-FPGA,} \cmd{EP2C5T144,1.0} & Identificación \\
+  \cmd{*RST} & \cmd{OK} & Configuración por defecto, STOP y CLR \\
+  \cmd{HELP?} & Una línea con los comandos & \\
+  \cmd{STAT?} & \cmd{STAT EST=... MODO=...} \cmd{CH=... T=... REST=... ALM=...} & Estado (sección~\ref{sec:cmd_stat}) \\
+  \midrule
+  \multicolumn{3}{@{}l}{\textbf{Medición}}\\
+  \cmd{START [lista]} & \cmd{OK} & Conteo libre de los canales de la lista \\
+  \cmd{STOP} & \cmd{OK} & Termina la medición; genera \cmd{!FIN} \\
+  \cmd{CLR} & \cmd{OK} & Pone en cero contadores, tiempo y valores finales; estado IDLE \\
+  \cmd{GATE <ms> [lista]} & \cmd{OK} & Conteo durante \cmd{ms} milisegundos (1 a \num{2592000000}, 30~días) \\
+  \cmd{GATE:DEL <ms>} & \cmd{OK} & Retardo antes de abrir la compuerta (0 a \num{2592000000}; por defecto 0) \\
+  \cmd{GATE:WARN <ms>} & \cmd{OK} & Aviso \cmd{!WARN} cuando faltan \cmd{ms} (0 = apagado, por defecto) \\
+  \cmd{GATE:MAN <ms>} & \cmd{OK} & Duración del conteo iniciado con el pulsador (0 = libre, por defecto) \\
+  \midrule
+  \multicolumn{3}{@{}l}{\textbf{Lectura}}\\
+  \cmd{COUNT? [n]} & \cmd{CNT T=<s> C1=<n> ... C4=<n>} (o solo \cmd{Cn=}) & Captura coherente en el fin de línea \\
+  \cmd{FINAL? [n]} & \cmd{FIN T=<s> C1=<n> ... C4=<n>} & Valores de la última medición cerrada \\
+  \cmd{FREQ? [n]} & Una línea por canal: \cmd{FRQ<n>=<Hz> N=<n> M=<ciclos>} & Última ventana de frecuencia completa \\
+  \cmd{FREQ:GATE <ms>} & \cmd{OK} & Ventana de frecuencia (1 a 40000, por defecto 1000) \\
+  \midrule
+  \multicolumn{3}{@{}l}{\textbf{Configuración de canal}}\\
+  \cmd{CH:EDGE <n> <R|F|B|O>} & \cmd{OK} & Flanco: subida, bajada, ambos, apagado (por defecto R) \\
+  \cmd{CH:SRC <n> <0..11>} & \cmd{OK} & Fuente física (tabla~\ref{tab:pines}) \\
+  \cmd{CH:FILT <n> <0..255>} & \cmd{OK} & Filtro de $N$ ciclos de \SI{10}{\nano\second} (por defecto 0) \\
+  \cmd{CH? <n>} & \cmd{CH<n> SRC=<i>} \cmd{EDGE=<R|F|B|O> FILT=<n>} & Configuración del canal \\
+  \midrule
+  \multicolumn{3}{@{}l}{\textbf{Alarmas}}\\
+  \cmd{ALM?} & \cmd{ALM <b7...b0>} & Alarmas activas \\
+  \cmd{ALM:CLR} & \cmd{OK} & Borra las alarmas \\
+\end{longtable}
+}
+
+\section{Descripción de los comandos}
+
+\subsection{Generales}
+
+\paragraph{\cmd{*IDN?}} Devuelve la identificación \cmd{IBMETRO,CONTADOR-FPGA,EP2C5T144,1.0}:
+fabricante, modelo, FPGA y versión del diseño.
+
+\paragraph{\cmd{*RST}} Restituye la configuración por defecto: máscara de los cuatro canales,
+fuentes de la tabla~\ref{tab:fuentes}, flanco de subida y sin filtro en todos los canales,
+\cmd{GATE:DEL 0}, \cmd{GATE:WARN 0}, \cmd{GATE:MAN 0} y \cmd{FREQ:GATE 1000}. Además ejecuta
+STOP y CLR. No borra las alarmas (para eso está \cmd{ALM:CLR}).
+
+\paragraph{\cmd{HELP?}} Devuelve una línea con los 21 comandos, en el orden de la tabla del
+generador \sig{herramientas/generar_tablas.py}~\cite{generar_tablas}:
+\begin{lstlisting}[style=sesion]
+*IDN? *RST HELP? STAT? START STOP CLR GATE GATE:DEL GATE:WARN GATE:MAN COUNT? FINAL? FREQ? FREQ:GATE CH:EDGE CH:SRC CH:FILT CH? ALM? ALM:CLR
+\end{lstlisting}
+
+\paragraph{\cmd{STAT?}}\label{sec:cmd_stat} Devuelve el estado completo en una línea:
+\begin{lstlisting}[style=sesion]
+STAT EST=<IDLE|ARM|CONT|FIN> MODO=<AUTO|MAN> CH=<lista> T=<s> REST=<ms> ALM=<b7...b0>
+\end{lstlisting}
+\begin{itemize}
+  \item \cmd{EST}: estado del control de conteo. \cmd{IDLE}, sin medición; \cmd{ARM}, esperando
+    el retardo \cmd{GATE:DEL}; \cmd{CONT}, contando; \cmd{FIN}, medición cerrada con valores
+    finales disponibles.
+  \item \cmd{MODO}: posición del selector (automático o manual).
+  \item \cmd{CH}: canales que participan en la medición actual.
+  \item \cmd{T}: tiempo con la compuerta abierta, capturado en el fin de línea del comando.
+  \item \cmd{REST}: milisegundos que faltan para cerrar la compuerta; en ARM, los que faltan del
+    retardo; 0 si el conteo es libre o no hay medición.
+  \item \cmd{ALM}: alarmas activas (tabla~\ref{tab:alarmas}).
+\end{itemize}
+
+\subsection{Medición}
+
+\paragraph{\cmd{START [lista]}} Inicia un conteo libre, sin límite de tiempo, de los canales de la
+lista (o de la máscara vigente). Los contadores parten de cero. Termina con \cmd{STOP} (o, si
+entretanto se pasó a modo manual, con el pulsador FINAL). La lista dada pasa a ser la máscara
+vigente.
+
+\paragraph{\cmd{GATE <ms> [lista]}} Inicia un conteo por tiempo de \cmd{ms} milisegundos (1 a
+\num{2592000000}, es decir, hasta 30~días, dentro del alcance de 32,6~días del tiempo de 48~bits)
+en los canales de la lista. Si \cmd{GATE:DEL} es mayor que cero, primero pasa por el estado ARM
+durante ese retardo. La compuerta se abre en el mismo ciclo para todos los canales, un ciclo
+después de aceptar la orden, y dura exactamente \cmd{ms}$\times 10^{5}$ ciclos
+(sección~\ref{sec:compuerta}). Si \cmd{GATE:WARN} es mayor que cero, envía \cmd{!WARN} cuando
+faltan esos milisegundos (si \cmd{GATE:WARN} es mayor o igual que la duración, el aviso sale al
+abrir). Al cerrar, envía \cmd{!FIN} con el conteo final exacto.
+
+\paragraph{\cmd{GATE:DEL <ms>}, \cmd{GATE:WARN <ms>}, \cmd{GATE:MAN <ms>}} Configuran,
+respectivamente, el retardo antes de abrir la compuerta, la anticipación del aviso y la duración
+del conteo iniciado con el pulsador INICIO (0 = conteo libre hasta FINAL). El retardo solo se
+aplica a \cmd{GATE}, no a \cmd{START} ni al pulsador. Se conservan hasta \cmd{*RST}.
+
+\paragraph{\cmd{STOP}} Cierra la compuerta en curso: detiene los contadores en el mismo ciclo,
+copia sus valores a los registros finales y envía \cmd{!FIN}. En ARM (antes de abrir), pasa a FIN
+con conteo 0 y también envía \cmd{!FIN}.
+
+\paragraph{\cmd{CLR}} Pone en cero los contadores, el tiempo y los valores finales, y vuelve al
+estado IDLE. Si había una medición en curso, la cancela sin enviar \cmd{!FIN}.
+
+\subsection{Lectura}
+
+\paragraph{\cmd{COUNT? [n]}} Devuelve la captura coherente tomada 5~ciclos después de que llegó
+el fin de línea del comando (sección~\ref{sec:snap}): los cuatro contadores y el tiempo con la
+compuerta abierta se copiaron en el mismo flanco de reloj. Con \cmd{n} devuelve solo ese canal.
+\begin{lstlisting}[style=sesion]
+CNT T=<s> C1=<n> C2=<n> C3=<n> C4=<n>
+CNT T=<s> C3=<n>
+\end{lstlisting}
+Se puede consultar mientras se cuenta: los contadores no se detienen. La respuesta completa tiene
+hasta unos 93 caracteres (unos \SI{8}{\milli\second} a \SI{115200}{\baud}) y describe el instante
+de la captura, no el de la transmisión.
+
+\paragraph{\cmd{FINAL? [n]}} Devuelve los valores de la última medición cerrada (por tiempo, por
+\cmd{STOP} o por el pulsador FINAL), con el mismo formato que \cmd{!FIN}. Tras \cmd{CLR} o un
+reinicio, todos los valores son 0.
+\begin{lstlisting}[style=sesion]
+FIN T=<s> C1=<n> C2=<n> C3=<n> C4=<n>
+\end{lstlisting}
+
+\paragraph{\cmd{FREQ? [n]}} Devuelve la frecuencia de la última ventana de frecuencia completa,
+una línea por canal (o solo el canal \cmd{n}). $N$ es el número de periodos completos y $M$ el
+número de ciclos de \SI{10}{\nano\second} entre el primer y el último flanco de la ventana; la
+frecuencia es $N\cdot 10^{8}/M$ (ecuación~\eqref{eq:reciproca}), redondeada a
+\SI{1}{\milli\hertz}. Si el canal tuvo menos de dos flancos en la ventana, responde
+\cmd{FRQ<n>=NAN}, sin $N$ ni $M$. Todos los canales cierran su ventana en el mismo tic, y $N$ y
+$M$ de cada canal son siempre de la misma ventana.
+\begin{lstlisting}[style=sesion]
+FRQ1=<Hz.mmm> N=<n> M=<ciclos>
+FRQ2=NAN
+\end{lstlisting}
+
+\paragraph{\cmd{FREQ:GATE <ms>}} Fija la duración de la ventana de frecuencia, de 1 a
+\SI{40000}{\milli\second} (por defecto 1000); 40001 o más responde \cmd{ERR 2}. El error relativo de cuantización es del orden de
+$1/(10^{8}\cdot t_g)$ (tabla~\ref{tab:error_frecuencia}). El cambio descarta la ventana en curso y
+abre una nueva enseguida; hasta que cierra, \cmd{FREQ?} devuelve la ventana anterior.
+El máximo garantiza que $M$, de 32~bits, no se desborde: $2^{32}$ ciclos de
+\SI{10}{\nano\second} son \SI{42.9}{\second} (ecuación~\eqref{eq:limite_m}).
+
+\subsection{Configuración de canal}
+
+\paragraph{\cmd{CH:EDGE <n> <R|F|B|O>}} Flanco que cuenta el canal \cmd{n}: \cmd{R} subida
+(por defecto), \cmd{F} bajada, \cmd{B} ambos, \cmd{O} apagado.
+
+\paragraph{\cmd{CH:SRC <n> <0..11>}} Entrada física del canal \cmd{n}: índice de \sig{in_i}
+según la tabla~\ref{tab:pines}. Varios canales pueden usar la misma fuente (por ejemplo, para
+contar subidas y bajadas de una señal en dos canales). Igual que \cmd{CH:EDGE} y \cmd{CH:FILT},
+descarta la ventana de frecuencia en curso de todos los canales. En la placa ensayada los BNC
+están configurados para \SI{5}{\volt}, así que se usa \cmd{CH:SRC n 1} para el BNC1 y
+\cmd{CH:SRC n 3} para el BNC2 (sección~\ref{sec:placa}).
+
+\paragraph{\cmd{CH:FILT <n> <0..255>}} Filtro digital de $N$ muestras de \SI{10}{\nano\second}
+(sección~\ref{sec:filtro}); 0 lo desactiva. Con \cmd{CH:FILT n 9} se obtiene el filtro
+\enquote{90 ns} del NI X Series.
+
+\paragraph{\cmd{CH? <n>}} Devuelve la configuración del canal:
+\begin{lstlisting}[style=sesion]
+CH<n> SRC=<i> EDGE=<R|F|B|O> FILT=<n>
+\end{lstlisting}
+
+\subsection{Alarmas}
+\label{sec:alarmas}
+
+\paragraph{\cmd{ALM?}} Devuelve los 8~bits de alarma (tabla~\ref{tab:alarmas}). Las alarmas se
+mantienen hasta \cmd{ALM:CLR}. Mientras haya alguna activa, el LED ERROR parpadea a
+\SI{2}{\hertz}.
+
+\paragraph{\cmd{ALM:CLR}} Borra todas las alarmas.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Bits de alarma}
+  \label{tab:alarmas}
+  \begin{tabular}{@{}clp{8.5cm}@{}}
+    \toprule
+    Bit & Origen & Condición \\
+    \midrule
+    0 & núcleo & Desborde de un contador de 40~bits \\
+    1 & núcleo & Pérdida de señal: canal activo sin flancos en una ventana de frecuencia mientras se cuenta \\
+    2 & UART   & Error de trama o desborde del receptor \\
+    3 & UART   & Comando inválido \\
+    4 & UART   & FIFO de transmisión llena \\
+    5 & núcleo & Desenganche del PLL \\
+    6, 7 & --- & Reservados (siempre 0) \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\section{Mensajes espontáneos}
+\label{sec:espontaneos}
+
+El FPGA envía por iniciativa propia las líneas siguientes, que empiezan con \cmd{!} para
+distinguirlas de las respuestas. Un mensaje espontáneo nunca corta una respuesta: se encola en la
+FIFO de transmisión y sale después.
+
+\begin{description}[style=nextline,leftmargin=1.5em]
+  \item[\cmd{!WARN REST=<ms>}] Se envía cuando faltan \cmd{GATE:WARN} milisegundos para cerrar la
+    compuerta. Sirve para que la PC se prepare a recibir el resultado.
+  \item[\cmd{!FIN T=<s> C1=<n> ... C4=<n>}] Se envía al cerrar cualquier medición (por tiempo,
+    \cmd{STOP} o pulsador FINAL). Contiene los valores del ciclo exacto de cierre, con el mismo
+    formato que \cmd{FINAL?}. \cmd{CLR} no lo genera.
+  \item[\cmd{!ALM <b7...b0>}] Se envía cuando aparece un bit de alarma nuevo.
+  \item[\cmd{!MODO <AUTO|MAN>}] Se envía cuando cambia el selector.
+\end{description}
+Si hay varios pendientes a la vez, salen en el orden de prioridad \cmd{!WARN}, \cmd{!FIN},
+\cmd{!ALM}, \cmd{!MODO}.
+
+\section{Ejemplos de sesión}
+
+En los ejemplos, \cmd{>} indica lo que envía la PC y \cmd{<} lo que responde el FPGA. Los valores
+numéricos son \emph{ilustrativos} (muestran el formato); no son resultados de medición.
+
+\subsection{Identificación, estado y configuración}
+\begin{lstlisting}[style=sesion]
+> *IDN?
+< IBMETRO,CONTADOR-FPGA,EP2C5T144,1.0
+> STAT?
+< STAT EST=IDLE MODO=AUTO CH=1,2,3,4 T=0.000000000 REST=0 ALM=00000000
+> CH:SRC 1 1
+< OK
+> CH:EDGE 1 R
+< OK
+> CH:FILT 1 9
+< OK
+> CH? 1
+< CH1 SRC=1 EDGE=R FILT=9
+\end{lstlisting}
+
+\subsection{Conteo libre con consultas coherentes}
+\begin{lstlisting}[style=sesion]
+> START 1,2
+< OK
+> COUNT?
+< CNT T=2.500000130 C1=2500000 C2=25000 C3=0 C4=0
+> COUNT? 1
+< CNT T=4.120034560 C1=4120034
+> STOP
+< OK
+< !FIN T=6.031250000 C1=6031250 C2=60312 C3=0 C4=0
+\end{lstlisting}
+Cada \cmd{COUNT?} devuelve los conteos de todos los canales tomados en el mismo ciclo de reloj,
+el de la captura de ese comando, y \cmd{T} indica ese instante. Los canales 3 y 4, que no están
+en la máscara, informan 0 aunque tengan señal: sus contadores se borran al abrir la compuerta y no
+se habilitan (sección~\ref{sec:nucleo}).
+
+\subsection{Conteo por tiempo con aviso y conteo final automático}
+\begin{lstlisting}[style=sesion]
+> GATE:WARN 500
+< OK
+> GATE 10000 1,2
+< OK
+> STAT?
+< STAT EST=CONT MODO=AUTO CH=1,2 T=3.200000020 REST=6799 ALM=00000000
+> COUNT?
+< CNT T=7.000000040 C1=7000000 C2=70000 C3=0 C4=0
+< !WARN REST=500
+< !FIN T=10.000000000 C1=10000000 C2=100000 C3=0 C4=0
+> FINAL? 1
+< FIN T=10.000000000 C1=10000000
+\end{lstlisting}
+El tiempo de \cmd{!FIN} es exactamente el programado: la compuerta duró $10^{9}$ ciclos de
+\SI{10}{\nano\second}.
+
+\subsection{Frecuencia}
+\begin{lstlisting}[style=sesion]
+> FREQ:GATE 1000
+< OK
+> FREQ? 1
+< FRQ1=1000000.000 N=999999 M=99999900
+> FREQ? 3
+< FRQ3=NAN
+\end{lstlisting}
+En el primer caso, $f = 999999 \cdot 10^{8} / 99999900 = \SI{1000000}{\hertz}$. En el segundo, el
+canal~3 no tuvo dos flancos en la ventana.
+
+\subsection{Errores}
+\begin{lstlisting}[style=sesion]
+> MEDIR
+< ERR 1
+< !ALM 00001000
+> GATE 0
+< ERR 2
+> GATE 2592000001
+< ERR 2
+> COUNT? 5
+< ERR 2
+> START
+< OK
+> GATE 1000
+< ERR 4
+> ALM?
+< ALM 00001000
+> ALM:CLR
+< OK
+\end{lstlisting}
+
+\section{LED de estado y alarmas}
+\label{sec:leds}
+
+Los LED son activos en bajo (tabla~\ref{tab:leds}). Al encender o tras un reinicio se encienden
+durante \SI{300}{\milli\second} como prueba de lámparas. En la placa ensayada el pin~65 del LED
+AUTOMÁTICO está dañado y ese LED se descartó (§11.8): el modo se ve solo en el LED MANUAL,
+encendido en manual y apagado en automático~\cite{especificacion}.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Significado de los LED}
+  \label{tab:leds}
+  \begin{tabular}{@{}l>{\raggedright\arraybackslash}p{4.4cm}>{\raggedright\arraybackslash}p{6.6cm}@{}}
+    \toprule
+    LED (pin) & Encendido fijo & Parpadeo \\
+    \midrule
+    CONTANDO (53)   & Estado CONT & \SI{4}{\hertz} en estado ARM (esperando el retardo) \\
+    SIN CONTAR (59) & Estado IDLE & \SI{1}{\hertz} en estado FIN (hay resultado final) \\
+    ERROR (57)      & ---         & \SI{2}{\hertz} con cualquier alarma activa; destello de \SI{200}{\milli\second} con cada \cmd{ERR} de comando \\
+    MANUAL (63)     & Modo manual (apagado: automático) & --- \\
+    AUTOMÁTICO (65) & \emph{Sin uso}: pin dañado, en alta impedancia (\sig{USAR_LED_AUTO} = 0) & Con \sig{USAR_LED_AUTO} = 1: encendido en automático; se apaga \SI{50}{\milli\second} con cada línea recibida \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\section{Pulsadores y modo manual}
+\label{sec:botones}
+
+El selector (pin~70) elige entre modo automático (comandos por UART) y manual (pulsadores). Los
+tres pulsadores y el selector pasan por un sincronizador de dos flip-flops y un antirrebote de
+\SI{20}{\milli\second}. Cada cambio del selector envía \cmd{!MODO AUTO} o \cmd{!MODO MAN}.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Función de los pulsadores}
+  \label{tab:pulsadores}
+  \begin{tabular}{@{}lp{11cm}@{}}
+    \toprule
+    Pulsador (pin) & Acción \\
+    \midrule
+    INICIO (67) & En modo manual, inicia una medición con la máscara vigente: por tiempo si \cmd{GATE:MAN} es mayor que 0, libre si es 0 \\
+    FINAL (64)  & En modo manual, cierra la medición y envía \cmd{!FIN} \\
+    RESET (60)  & Pulsación corta: equivale a \cmd{CLR}. Mantenido \SI{2}{\second}: reinicio completo del sistema \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Reglas del modo manual:
+\begin{itemize}
+  \item En modo manual, \cmd{START}, \cmd{GATE}, \cmd{STOP} y \cmd{CLR} responden \cmd{ERR 3}. Las
+    consultas (\cmd{COUNT?}, \cmd{FINAL?}, \cmd{FREQ?}, \cmd{STAT?}, \cmd{ALM?}) y la configuración
+    siguen disponibles, de modo que la PC puede observar una medición iniciada con los pulsadores.
+  \item Con una medición en curso (estado ARM o CONT), \cmd{START} y \cmd{GATE} responden
+    \cmd{ERR 4}.
+  \item Toda medición nueva, manual o por comando, parte de cero.
+  \item Cambiar el selector no detiene una medición en curso: solo cambia quién la puede terminar
+    (\cmd{STOP} en automático, FINAL en manual).
+\end{itemize}
+
+\section{Pantalla LCD}
+\label{sec:lcd_uso}
+
+La pantalla LCD 1602 permite seguir una medición sin PC, que es lo habitual en modo manual. Se
+refresca cada \SI{200}{\milli\second} y muestra (sección~\ref{sec:lcd}):
+\begin{lstlisting}[style=sesion]
+MAN CONT 12345.6
+C1=      1234567
+\end{lstlisting}
+\begin{itemize}
+  \item Línea~1: el modo (\texttt{MAN} o \texttt{AUT}), el estado (\texttt{IDLE}, \texttt{ARM},
+    \texttt{CONT}, \texttt{FIN}) y el tiempo de la medición en segundos, con un decimal hasta
+    \SI{99999.9}{\second} y en segundos enteros desde \SI{100000}{\second}.
+  \item Línea~2: un canal de la máscara activa y su conteo. Si la máscara tiene varios canales,
+    la pantalla cambia de canal cada \SI{2}{\second}; si está vacía, muestra C1.
+  \item En FIN la pantalla queda fija en el tiempo y el conteo final, alternando entre los
+    canales de la medición.
+\end{itemize}
+Un uso típico en modo manual: se elige la máscara y, si se quiere, \cmd{GATE:MAN} desde la PC (o
+se dejan los valores por defecto), se pone el selector en manual, se pulsa INICIO, se lee el
+avance en la pantalla y se pulsa FINAL (o se espera el fin de la compuerta). La pantalla no
+cambia en nada las respuestas de la UART: la PC puede consultar al mismo tiempo y sus respuestas
+siguen siendo coherentes. Si el LCD no está conectado o no responde, el contador funciona igual y
+el LCD reintenta su inicialización cada segundo.

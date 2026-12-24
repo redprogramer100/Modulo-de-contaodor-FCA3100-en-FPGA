@@ -1,0 +1,112 @@
+\chapter{Introducción y objetivos}
+\label{cap:introduccion}
+
+\section{Antecedentes}
+
+La placa IBMETRO es una tarjeta portadora para un módulo mínimo con la FPGA Altera Cyclone~II
+EP2C5T144C8~\cite{esquematico}. Recibe pulsos por dos conectores BNC (cada uno con una ruta de
+\SI{3.3}{\volt} y otra de \SI{5}{\volt} con desplazador de nivel) y por dos conectores RJ con
+cuatro señales cada uno. Además tiene cinco LED de estado, un selector manual/automático, tres
+pulsadores (inicio, final y reinicio), un puerto serie hacia la PC a través de un FT232RL, un
+conector hacia un ESP32 y un conector para un LCD 1602 por I\textsuperscript{2}C. El diseño de
+este trabajo usa todo ello salvo el ESP32, que quedó descartado por ahora, y el LED de modo
+automático, cuyo pin resultó dañado en la placa ensayada.
+
+El objetivo del trabajo es que la placa cuente pulsos con la misma disciplina de medición que
+los instrumentos comerciales tomados como referencia: el contador/temporizador Tektronix
+FCA3000/FCA3100~\cite{tek_fca3000_um,tek_fca3000_pm} y las tarjetas de adquisición National
+Instruments X Series~\cite{ni_xseries}. De esos equipos se toman cuatro ideas:
+
+\begin{itemize}
+  \item el \emph{totalizador} con compuerta (\emph{gate}) controlada manualmente o por tiempo,
+    del FCA3100~\cite[pp.~59--60]{tek_fca3000_um};
+  \item el conteo \emph{recíproco} sincronizado con la señal de entrada para medir
+    frecuencia~\cite[p.~31]{tek_fca3000_um};
+  \item la sincronización de las entradas asíncronas con el reloj del contador y el conteo con
+    una latencia fija de pocos flancos de reloj (\enquote{100 MHz Source
+    Mode})~\cite[p.~7-47]{ni_xseries};
+  \item la captura del valor del contador con un reloj de muestreo (\enquote{Buffered Sample
+    Clock Edge Counting})~\cite[p.~7-4]{ni_xseries} y los filtros digitales de las entradas
+    PFI~\cite[p.~8-4]{ni_xseries}.
+\end{itemize}
+
+Los intentos anteriores del proyecto (carpetas \sig{codigoFinal} y
+\sig{codigo_nuevo_sincrono}) tenían problemas que este diseño corrige~\cite{seguimiento}: el
+transmisor UART tenía conectado el reloj a la señal de reinicio; el frecuencímetro se instanciaba
+con un parámetro de reloj de \SI{1000}{\hertz} cuando el reloj real era de \SI{50}{\mega\hertz}
+y truncaba el producto a 32~bits; el temporizador usaba un tic de \SI{1}{\hertz} no alineado con
+el arranque, con hasta \SI{1}{\second} de error; el archivo \sig{.qsf} apuntaba a otra FPGA
+(EP2C35F672C6); y no había captura coherente, de modo que cada canal se convertía a ASCII en un
+instante distinto.
+
+\section{Planteamiento del problema}
+
+Cuando un contador de varios canales se consulta por un puerto serie lento, la respuesta tarda
+milisegundos en salir. Si los registros de conteo siguen cambiando mientras se convierten y
+transmiten, cada canal se reporta en un instante distinto y un mismo número de 40~bits puede
+leerse a medias (parte antes y parte después de un acarreo). El resultado no corresponde a
+ningún instante real: está \enquote{adelantado} o \enquote{atrasado} respecto de la consulta.
+Lo mismo ocurre con un conteo por tiempo si la compuerta se abre y se cierra desde software:
+la duración real depende de la latencia del puerto.
+
+El problema que resuelve este proyecto es diseñar en la FPGA un contador de pulsos multicanal
+que entregue, ante cualquier consulta, un conjunto de conteos tomados en un mismo ciclo de
+reloj, con su marca de tiempo, y que mida intervalos con una duración exacta en ciclos de reloj,
+todo ello dentro de los 4608 elementos lógicos de la EP2C5.
+
+\section{Objetivo general}
+
+Diseñar, implementar y verificar en la FPGA EP2C5T144C8 de la placa IBMETRO un contador de
+pulsos multicanal simultáneo, con captura coherente de los conteos, conteo por tiempo con
+compuerta exacta, medición de frecuencia por conteo recíproco, protocolo de comandos por UART,
+indicación de estado y alarmas en los LED y operación manual con los pulsadores.
+
+\section{Objetivos específicos}
+
+Los objetivos siguen la especificación del proyecto~\cite{especificacion}:
+
+\begin{enumerate}
+  \item Contar a la vez los pulsos de cuatro canales lógicos, uno por conector físico, con todos
+    los contadores en el mismo reloj de \SI{100}{\mega\hertz}. El número de canales es el
+    parámetro \sig{NUM_CH} (de 1 a 8) y cada canal elige su entrada física entre las doce
+    disponibles.
+  \item Consultar por UART un conteo \emph{coherente}: todos los canales leídos en el mismo
+    ciclo de reloj, con la marca de tiempo de ese ciclo, de modo que el valor no esté adelantado
+    ni atrasado respecto del instante de la consulta.
+  \item Contar durante un tiempo programado (de \SI{1}{\milli\second} a 30~días): abrir y cerrar
+    la compuerta de los canales elegidos en el mismo ciclo, con una duración exacta en ciclos de
+    reloj; al cerrar, enviar de forma espontánea el conteo final exacto y, si se pide, un aviso
+    antes de terminar.
+  \item Medir la frecuencia de cada canal por conteo recíproco sincronizado con la entrada, como
+    el FCA3000.
+  \item Mostrar el estado y las alarmas en los LED y permitir el conteo manual con los
+    pulsadores y el selector, con una pantalla LCD 1602 que muestre el estado, el tiempo y los
+    conteos sin necesidad de una PC.
+  \item Caber en la EP2C5 con margen (meta: como máximo el \SI{85}{\percent} de los elementos
+    lógicos sin el LCD y el \SI{95}{\percent} con él) y cumplir la temporización a
+    \SI{100}{\mega\hertz}.
+  \item Verificar el diseño en la placa real y documentar el diseño, el protocolo, la verificación
+    y los resultados.
+\end{enumerate}
+
+\section{Alcance}
+
+Incluye el diseño RTL en Verilog para Quartus~II~13.0, su verificación por simulación en
+ModelSim, su compilación completa para la EP2C5T144C8, la pantalla LCD 1602 por
+I\textsuperscript{2}C (versión~1.2 de la especificación) y las primeras pruebas en la placa real:
+comunicación, conteo por compuerta, frecuencia y repetibilidad (capítulo~\ref{cap:verificacion}).
+No incluye la comunicación con el ESP32, descartada por ahora tras la prueba en la placa, la
+calibración contra un patrón trazable, la lectura de transmisores por el banco~2 ni la aplicación
+de la PC (se usa un cliente de prueba por línea de comandos,
+\sig{herramientas/cliente_contador.py}).
+
+\section{Organización del documento}
+
+El capítulo~\ref{cap:marco} presenta la teoría de sincronización y medición en la que se basa el
+diseño. El capítulo~\ref{cap:hardware} describe la placa y la asignación de pines. El
+capítulo~\ref{cap:arquitectura} describe la arquitectura RTL, la reducción de área y el cierre de
+la temporización. El capítulo~\ref{cap:protocolo} es el manual del protocolo de comandos, los LED
+y los pulsadores. El capítulo~\ref{cap:verificacion} presenta la verificación y los resultados, y
+el capítulo~\ref{cap:conclusiones} las conclusiones y el trabajo futuro. El
+apéndice~\ref{ap:usb_blaster} explica cómo se resolvió el problema del controlador del
+USB-Blaster en Windows~11.

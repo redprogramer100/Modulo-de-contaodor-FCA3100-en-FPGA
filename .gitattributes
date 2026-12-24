@@ -1,0 +1,8 @@
+* text=auto
+*.sof binary
+*.pof binary
+*.jic binary
+*.png binary
+*.PNG binary
+*.pdf binary
+*.hex text

@@ -1,0 +1,97 @@
+\chapter{Conclusiones y trabajo futuro}
+\label{cap:conclusiones}
+
+\section{Conclusiones}
+
+\begin{enumerate}
+  \item Se diseñó en Verilog un contador de pulsos de cuatro canales simultáneos para la FPGA
+    EP2C5T144C8 de la placa IBMETRO, parametrizable hasta ocho canales, con un único dominio de
+    reloj de \SI{100}{\mega\hertz} y sincronizadores de dos flip-flops en todas las entradas
+    asíncronas. La latencia del sincronizador y del detector es fija (el contador suma en el
+    4.º flanco de reloj) e igual en todos los canales, de modo que no afecta a la coherencia.
+
+  \item La captura coherente resuelve el problema planteado: un único pulso \sig{snap}, generado
+    con una latencia fija de 5~ciclos tras el fin de línea de cada comando, copia todos los
+    contadores y el tiempo en el mismo flanco. La simulación del sistema completo comprobó, con
+    tolerancia $\pm 0$, que todos los conteos de cada respuesta corresponden a una misma ventana
+    de $T$ ciclos y que el instante de captura no depende de la carga del intérprete. La respuesta
+    no está adelantada ni atrasada respecto de la consulta: describe el ciclo de la captura, y
+    \cmd{T=} dice cuál fue.
+
+  \item La compuerta por tiempo es exacta en ciclos de reloj: una orden \cmd{GATE <g>} abre la
+    compuerta durante exactamente $g\cdot 10^{5}$ ciclos en todos los canales, con un preescalador
+    puesto en fase al abrir, y al cerrar envía \cmd{!FIN} con el conteo final, y \cmd{!WARN} antes
+    si se pide. En simulación, las entradas cuyo periodo divide a la duración dieron exactamente
+    $f\,t_g$. El alcance es de 30~días, dentro de los 32,6~días del tiempo de 48~bits.
+
+  \item La frecuencia se mide por conteo recíproco sincronizado con la entrada, como el FCA3000.
+    Su error de cuantización, $1/(f_\text{clk}\,t_g)$, no depende de la frecuencia medida: $10^{-8}$
+    con \SI{1}{\second} de ventana. Queda dos órdenes de magnitud por debajo del FCA3000, que
+    interpola a \SI{100}{\pico\second}, pero supera al conteo directo en todo el intervalo útil. En
+    simulación, una entrada de periodo no entero (7,3~ciclos) se midió con un error de
+    \num{2.0e-5}, diez veces menor que la cota $1/M$.
+
+  \item El protocolo ASCII de 21 comandos, los mensajes espontáneos, los LED, el modo manual con
+    pulsadores y la pantalla LCD cumplen la especificación~v1.2; los tres bancos de prueba
+    autoverificables pasan (378 comprobaciones en total).
+
+  \item La pantalla LCD 1602 por I\textsuperscript{2}C se integró sin tocar la coherencia de la
+    UART: el LCD pide su propia captura solo cuando el intérprete no está ocupado y descarta la
+    lectura si una captura de la UART cae en medio. En simulación, diez capturas de la UART
+    desplazadas de $-3$ a $+6$~ciclos respecto de la del LCD dieron respuestas exactas, con la
+    misma latencia de captura que sin LCD, y en la placa 200 \cmd{COUNT?} seguidos con el LCD
+    activo y señal de \SI{30}{\kilo\hertz} no dieron ninguna respuesta incoherente. Como \sig{CLK_HZ} es una potencia de 10, el tiempo en
+    segundos sale directamente de los dígitos BCD de $t$, sin división.
+
+  \item La primera versión, de ocho canales, necesitaba \num{7967}~LE (\SI{173}{\percent} del
+    dispositivo). Con cuatro canales, un puerto de lectura multiplexado, memorias M4K para los
+    valores finales, las tablas y el microprograma, y aritmética de un bit por ciclo, la
+    versión~1.1 ocupó \num{3784}~LE (\SI{82}{\percent}). Con el LCD (\num{495}~LE), la
+    versión~1.2 ocupa \num{4270}~LE (\SI{93}{\percent}), 9~M4K, 28~pines y 1~PLL, y cumple la
+    temporización a \SI{100}{\mega\hertz} con \SI{+0.924}{\nano\second} de holgura de
+    \emph{setup} y \SI{+0.499}{\nano\second} de \emph{hold} en el modelo lento (Fmax
+    \SI{110.18}{\mega\hertz}). Queda poco espacio libre (338~LE).
+
+  \item En la placa real, el contador comunicó por la UART, midió frecuencia y contó por
+    compuerta con los resultados esperados: \cmd{GATE 1000} dio exactamente \num{10000} cuentas a
+    \SI{10}{\kilo\hertz} y tres canales en el mismo pin mantuvieron la relación exacta 1:2:1. Cinco
+    conteos seguidos de \SI{120}{\second} con los dos BNC dieron el mismo valor (desviación
+    estándar 0, por debajo de la resolución de una cuenta, \SI{0.17}{ppm} y \SI{0.83}{ppm}), con
+    una deriva de $-\SI{0.16}{ppm}$ en \SI{10}{\minute}. El contador es, por lo tanto,
+    \textbf{repetible}.
+
+  \item Repetible no significa trazable. Los dos canales muestran el mismo error sistemático,
+    unos $-\SI{16}{ppm}$ respecto del valor nominal del generador, que viene del oscilador de la
+    placa o del generador. Mientras no se calibre el contador contra un patrón trazable, sus
+    resultados no son trazables al SI.
+
+  \item La prueba en la placa obligó a dos cambios de hardware, recogidos en la §11.8 de la
+    especificación: el LED AUTOMÁTICO se descartó porque el pin~65 de la placa mínima está dañado,
+    y el ESP32 quedó fuera por ahora, porque su línea RX flotaba en 0 y la AND con la RX de la PC
+    bloqueaba la recepción; ahora ambas RX tienen \emph{pull-up}. La sonda \sig{prueba_uart/}
+    permitió encontrar la causa en pocos pasos.
+\end{enumerate}
+
+\section{Trabajo futuro}
+
+\begin{itemize}
+  \item \textbf{Calibración y trazabilidad}: medir un patrón de frecuencia trazable, cuantificar
+    el error y la deriva del oscilador de \SI{50}{\mega\hertz} y estimar la incertidumbre
+    (sección~\ref{sec:trazabilidad}).
+  \item \textbf{Pruebas pendientes en la placa}: el nivel del selector (\sig{SEL_MANUAL_NIVEL}),
+    el pin~73 (\sig{S_DIF4}, marcado \enquote{RST/73} en la placa mínima), la frecuencia máxima de
+    cada ruta de entrada, la alarma del PLL y el modo manual completo con los pulsadores, siguiendo la
+    medición en el LCD
+    (sección~\ref{sec:placa}).
+  \item \textbf{ESP32}: con las \emph{pull-up} ya puestas, reactivar \sig{USAR_ESP32} cuando el
+    ESP32 esté conectado y probar la comunicación por J23.
+  \item \textbf{Grabación permanente}: convertir el diseño validado a un archivo para la memoria de
+    configuración serie EPCS4 del módulo mínimo, de modo que la FPGA arranque sola.
+  \item \textbf{Área}: con el \SI{93}{\percent} de los LE ocupados, cualquier función nueva
+    exigirá reducir área antes (por ejemplo, compartiendo el conversor BCD entre el LCD y el
+    intérprete) o pasar a una FPGA mayor.
+  \item \textbf{Filtros más largos}: un reloj de filtro preescalado para alcanzar los filtros
+    \enquote{medium} y \enquote{high} del NI X Series (sección~\ref{sec:filtro}).
+  \item \textbf{Banco~2}: uso de los pines 112 a 144 para la lectura de transmisores.
+  \item \textbf{Prueba de la alarma del PLL} y de un desborde real, que la simulación no cubre.
+\end{itemize}

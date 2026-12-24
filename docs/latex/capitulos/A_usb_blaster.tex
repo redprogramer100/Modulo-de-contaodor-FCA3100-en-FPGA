@@ -1,0 +1,47 @@
+\chapter{Controlador del USB-Blaster en Windows~11}
+\label{ap:usb_blaster}
+
+Quartus~II~13.0 es la última versión con soporte para Cyclone~II, pero es de 2013, y su
+controlador del USB-Blaster es anterior a las reglas de firma de controladores de Windows~11. En la
+primera programación de la placa, el programador de Quartus no veía el USB-Blaster. Este apéndice
+resume el diagnóstico y la solución, tomados de la bitácora del proyecto~\cite{seguimiento}, para
+que el problema no se repita al instalar el entorno en otra PC.
+
+\section{Síntomas y causas}
+
+El problema tuvo dos capas, una debajo de otra:
+\begin{enumerate}
+  \item \textbf{WinUSB de libwdi.} El dispositivo tenía asignado el controlador genérico WinUSB
+    instalado con libwdi (la biblioteca que usa la herramienta Zadig). Con WinUSB el
+    dispositivo aparece en Windows, pero el servidor JTAG de Quartus no lo reconoce como
+    USB-Blaster, porque espera el controlador de Altera.
+  \item \textbf{Controlador de Altera de 2009 bloqueado.} Después se pasó al
+    controlador de Altera incluido en Quartus~13.0 (versión 2.4.16, de 2009). Windows~11 lo
+    bloquea por su firma: la integridad de código (\emph{Code Integrity}) impide cargarlo y el
+    Administrador de dispositivos muestra el \textbf{código~39} (\enquote{Windows no puede cargar
+    el controlador de dispositivo}).
+\end{enumerate}
+
+\section{Solución}
+
+\begin{enumerate}
+  \item Se eliminaron del almacén de controladores de Windows los paquetes de libwdi
+    (\texttt{oem107} y \texttt{oem173}) y el controlador viejo de Altera (\texttt{oem101}). Los
+    números \texttt{oemNNN.inf} dependen de cada PC; se pueden listar con
+    \texttt{pnputil /enum-drivers} y borrar con \texttt{pnputil /delete-driver oemNNN.inf}.
+  \item Se instaló el controlador del USB-Blaster que trae Quartus Prime Programmer~24.1, en
+    \texttt{C:\textbackslash intelFPGA\_lite\textbackslash 24.1std\textbackslash
+    qprogrammer\textbackslash drivers\textbackslash usb-blaster}. Ese controlador tiene una firma
+    aceptada por Windows~11.
+  \item El \sig{quartus_pgm} de Quartus~II~13.0 funciona con ese controlador nuevo: no hace falta
+    usar el programador de la versión~24.1, solo su controlador.
+\end{enumerate}
+
+Con el controlador nuevo, \sig{jtagconfig} mostró la cadena JTAG:
+\begin{lstlisting}[style=sesion]
+1) USB-Blaster [USB-1]
+  020B10DD   EP2C5
+\end{lstlisting}
+y la programación con \sig{contador_ibmetro.sof} terminó con \enquote{Configuration succeeded}.
+La configuración por JTAG es volátil: se pierde al apagar la placa. La grabación permanente en la
+memoria EPCS4 queda como trabajo futuro (capítulo~\ref{cap:conclusiones}).

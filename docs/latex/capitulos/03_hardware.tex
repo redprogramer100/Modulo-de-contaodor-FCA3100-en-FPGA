@@ -1,0 +1,224 @@
+\chapter{Hardware y asignación de pines}
+\label{cap:hardware}
+
+\section{La placa IBMETRO}
+
+La placa portadora aloja un módulo mínimo con la FPGA Altera Cyclone~II EP2C5T144C8 y se organiza
+por bancos de E/S de la FPGA~\cite{esquematico}. Todas las E/S usan el estándar
+\SI{3.3}{\volt}~LVTTL~\cite{especificacion}.
+
+\begin{description}[style=nextline,leftmargin=1.5em]
+  \item[Banco 1: entradas de pulsos (figura~\ref{fig:esq_banco1}).] Una entrada de
+    \SI{24}{\volt} pasa por un filtro hacia un convertidor CC-CC aislado B2405S-2WR3 que entrega
+    \SI{5}{\volt} (\sig{VS5out}). La entrada~1 (BNC RF1) tiene una ruta directa de
+    \SI{3.3}{\volt} por R22 (\SI{0}{\ohm}) al pin~99 y una ruta de \SI{5}{\volt} por R25 y el
+    desplazador de nivel 2N7002 Q11 al pin~104. La entrada~2 (BNC RF2) tiene la ruta de
+    \SI{3.3}{\volt} por R23 al pin~96 y la de \SI{5}{\volt} por R26 y Q2 al pin~101. Los conectores
+    RJ3 y RJ4 llevan cuatro señales cada uno (\sig{S++}, \sig{S--}, \sig{S_DIF},
+    \sig{S_DIF_Reg}) a los pines 93, 91, 89, 87 y 79, 75, 73, 74, a través de resistencias de
+    \SI{0}{\ohm}.
+  \item[Banco 2: lectura de transmisores.] Los pines 112 a 144 están disponibles en conectores
+    pero aún no tienen función asignada.
+  \item[Banco 3: control y despliegue (figura~\ref{fig:esq_banco3}).] El LCD 1602 por
+    I\textsuperscript{2}C (módulo U7 con un expansor PCF8574, conector H5) se conecta a los pines
+    44 (SDA) y 47 (SCL) a través de dos desplazadores de nivel bidireccionales con transistores
+    2N7002 (Q7 para SDA y Q9 para SCL), cada uno con una resistencia de \emph{pull-up} de
+    \SI{10}{\kilo\ohm} a \SI{3.3}{\volt} del lado de la FPGA (U30, U32) y otra de
+    \SI{10}{\kilo\ohm} a \SI{5}{\volt} (\sig{VS5out}) del lado del LCD (U29, U31). La
+    sección~\ref{sec:lcd_hw} explica su funcionamiento. Los cinco LED van de \SI{3.3}{\volt} por una resistencia de \SI{1}{\kilo\ohm} al pin, de
+    modo que se encienden con un 0 (activos en bajo). El selector y los tres pulsadores tienen
+    resistencia de \emph{pull-up} de \SI{4.7}{\kilo\ohm} y cierran a tierra: también son activos en
+    bajo.
+  \item[Banco 4: comunicación serie (figura~\ref{fig:esq_banco4}).] Un módulo FT232RL convierte
+    USB a UART. La red \sig{TX1} sale del pin~24 de la FPGA y, a través del desplazador Q10, llega
+    al pin~20 \enquote{RX} del módulo (entrada del FT232); la red \sig{RX1} parte del pin~21
+    \enquote{TX} del módulo (salida del FT232) y, a través de Q14, llega al pin~30 de la FPGA. El conector J23 lleva la UART hacia un ESP32 (pines 28 y 31); por
+    ahora el ESP32 no se usa (sección~\ref{sec:placa_cambios}). El reloj de la
+    placa entra por el pin~17 (\sig{CLK/17}).
+\end{description}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\textwidth]{figuras/esquema_banco1_pulsos.png}
+  \caption[Esquemático, banco 1: entradas de pulsos]{Esquemático, hoja 1: fuente aislada y
+    entradas de pulsos (BNC RF1 y RF2 con rutas de \SI{3.3}{\volt} y \SI{5}{\volt}; RJ3 y
+    RJ4)~\cite{esquematico}.}
+  \label{fig:esq_banco1}
+\end{figure}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\textwidth]{figuras/esquema_banco3_control.png}
+  \caption[Esquemático, banco 3: LED, pulsadores y LCD]{Esquemático, hoja 3: LCD por
+    I\textsuperscript{2}C, LED indicadores (activos en bajo), selector y pulsadores (activos en
+    bajo)~\cite{esquematico}.}
+  \label{fig:esq_banco3}
+\end{figure}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\textwidth]{figuras/esquema_banco4_serial.png}
+  \caption[Esquemático, banco 4: comunicación serie]{Esquemático, hoja 4: FT232RL, desplazadores
+    de nivel de TX1/RX1 y conector J23 hacia el ESP32~\cite{esquematico}.}
+  \label{fig:esq_banco4}
+\end{figure}
+
+\section{Reloj y reinicio}
+
+El oscilador de \SI{50}{\mega\hertz} de la placa entra por el pin~17 y el PLL (\sig{altpll}) lo
+multiplica por dos para obtener el reloj único del sistema, $f_\text{clk} =
+\SI{100}{\mega\hertz}$. El reinicio interno \sig{rst} es síncrono y activo en alto; se activa
+mientras el PLL no está enganchado (\sig{pll_locked = 0}) o cuando se mantiene el pulsador RESET
+durante \SI{2}{\second}. Una pulsación corta de RESET solo borra los contadores.
+
+\section{Asignación de pines}
+
+La tabla~\ref{tab:pines} es la asignación de pines del diseño, tomada de la
+especificación~\cite{especificacion}. Los nombres de las redes del esquemático se conservan para
+poder rastrear cada señal. Los pines sin usar se configuran en el \sig{.qsf} como entradas en tres
+estados. La tabla refleja la versión~1.2: tras la prueba en la placa, los pines 44 y 47 pasaron a
+usarse para el LCD, y los pines 65 y 28 quedaron en alta impedancia (especificación, §11.8 y
+§11.9)~\cite{especificacion}.
+
+\begin{longtable}{@{}>{\raggedright\arraybackslash}p{3.6cm}c>{\raggedright\arraybackslash}p{9.6cm}@{}}
+  \caption{Asignación de pines de la EP2C5T144C8 (\SI{3.3}{\volt} LVTTL)}
+  \label{tab:pines}\\
+  \toprule
+  Señal del \emph{top} & Pin & Notas \\
+  \midrule
+  \endfirsthead
+  \multicolumn{3}{@{}l}{\small\emph{(continuación)}}\\
+  \toprule
+  Señal del \emph{top} & Pin & Notas \\
+  \midrule
+  \endhead
+  \bottomrule
+  \endfoot
+  \sig{clk50_i} & 17 & Oscilador de \SI{50}{\mega\hertz} de la placa \\
+  \midrule
+  \sig{in_i[0]} \small IN1\_3V3 & 99 & BNC1 vía R22 (\SI{0}{\ohm}) \\
+  \sig{in_i[1]} \small IN1\_5V & 104 & BNC1 vía R25 y desplazador 2N7002 (Q11) \\
+  \sig{in_i[2]} \small IN2\_3V3 & 96 & BNC2 vía R23 \\
+  \sig{in_i[3]} \small IN2\_5V & 101 & BNC2 vía R26 y Q2 \\
+  \sig{in_i[4]} \small S++3 & 93 & RJ3 \\
+  \sig{in_i[5]} \small S-{}-3 & 91 & RJ3 \\
+  \sig{in_i[6]} \small S\_DIF3 & 89 & RJ3 \\
+  \sig{in_i[7]} \small S\_DIF\_REG3 & 87 & RJ3 \\
+  \sig{in_i[8]} \small S++4 & 79 & RJ4 \\
+  \sig{in_i[9]} \small S-{}-4 & 75 & RJ4 \\
+  \sig{in_i[10]} \small S\_DIF4 & 73 & RJ4. \textbf{Riesgo}: la placa mínima marca \enquote{RST/73}; verificar \\
+  \sig{in_i[11]} \small S\_DIF\_REG4 & 74 & RJ4 \\
+  \midrule
+  \sig{uart_tx_pc_o} & 24 & Red TX1 $\to$ Q10 $\to$ pin~20 \enquote{RX} del módulo FT232RL (entrada del FT232). \textbf{Confirmado en la placa} \\
+  \sig{uart_rx_pc_i} & 30 & Red RX1 $\leftarrow$ Q14 $\leftarrow$ pin~21 \enquote{TX} del módulo FT232RL (salida del FT232). \emph{Pull-up} débil interna. \textbf{Confirmado en la placa} \\
+  \sig{uart_tx_esp_o} & 28 & J23-3 hacia el ESP32. \textbf{Alta impedancia} con \sig{USAR_ESP32} = 0 (valor actual); con 1, copia de TX \\
+  \sig{uart_rx_esp_i} & 31 & J23-4 desde el ESP32. \emph{Pull-up} débil interna. Con \sig{USAR_ESP32} = 0 no se usa; con 1 se combina con AND con el RX de la PC \\
+  \midrule
+  \sig{led_contando_n} & 53 & Activo en bajo \\
+  \sig{led_error_n} & 57 & Activo en bajo \\
+  \sig{led_sin_contar_n} & 59 & Activo en bajo \\
+  \sig{led_manual_n} & 63 & Activo en bajo \\
+  \sig{led_auto_n} & 65 & \textbf{Alta impedancia}: el pin~65 de la placa mínima está dañado y \sig{USAR_LED_AUTO} = 0 (sección~\ref{sec:placa_cambios}) \\
+  \midrule
+  \sig{sw_selector_i} & 70 & Selector manual/automático. El nivel que significa \enquote{manual} es el parámetro \sig{SEL_MANUAL_NIVEL} (0 por defecto; verificar en la placa) \\
+  \sig{btn_inicio_n} & 67 & Activo en bajo, \emph{pull-up} de \SI{4.7}{\kilo\ohm} \\
+  \sig{btn_final_n} & 64 & Activo en bajo \\
+  \sig{btn_reset_n} & 60 & Activo en bajo \\
+  \midrule
+  \sig{lcd_sda_io} & 44 & SDA del LCD (I\textsuperscript{2}C), colector abierto: la FPGA solo pone 0 o alta impedancia. Q7 y \emph{pull-up} de \SI{10}{\kilo\ohm} en la placa. \textbf{En uso} (\sig{USAR_LCD} = 1) \\
+  \sig{lcd_scl_io} & 47 & SCL del LCD, colector abierto, Q9 y \emph{pull-up} de \SI{10}{\kilo\ohm}. \textbf{En uso} \\
+\end{longtable}
+
+Los cuatro canales lógicos del contador (C1 a C4, parámetro \sig{NUM_CH} igual a 4) no están
+atados a un pin fijo: cada uno elige su fuente física entre las doce entradas \sig{in_i[0..11]}
+con el comando \cmd{CH:SRC}. Por defecto hay un canal por conector físico
+(tabla~\ref{tab:fuentes}); la especificación~v1.1 redujo los canales de ocho a cuatro para que el
+diseño cupiera en la EP2C5 (sección~\ref{sec:area})~\cite{especificacion}. Si se compila con
+\sig{NUM_CH} igual a 8, los canales C5 a C8 toman las fuentes 1, 3, 7 y 11 (rutas de
+\SI{5}{\volt} de los BNC y \sig{S_DIF_REG} de los RJ).
+
+En la placa ensayada, los BNC están configurados para señales de \SI{5}{\volt}: el BNC1 llega por
+la fuente~1 (pin~104) y el BNC2 por la fuente~3 (pin~101). Con esa configuración hay que elegir la
+fuente con \cmd{CH:SRC n 1} o \cmd{CH:SRC n 3}, porque las fuentes por defecto (0 y 2) son las
+rutas de \SI{3.3}{\volt}~\cite{especificacion}.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Fuente física por defecto de cada canal lógico}
+  \label{tab:fuentes}
+  \begin{tabular}{@{}cccl@{}}
+    \toprule
+    Canal & Índice de \sig{in_i} & Pin & Origen \\
+    \midrule
+    C1 & 0  & 99  & BNC1, ruta \SI{3.3}{\volt} \\
+    C2 & 2  & 96  & BNC2, ruta \SI{3.3}{\volt} \\
+    C3 & 6  & 89  & RJ3, \sig{S_DIF3} \\
+    C4 & 10 & 73  & RJ4, \sig{S_DIF4} \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\section{Supuestos que se deben verificar en la placa}
+\label{sec:supuestos}
+
+\begin{enumerate}
+  \item \textbf{Sentido de la UART}: la primera versión de la especificación suponía RX en el
+    pin~24 y TX en el~30. Al revisar la hoja~4 del esquemático se corrigió: la red \sig{TX1} va
+    del pin~24 de la FPGA a la entrada \enquote{RX} del FT232, así que el pin~24 es el TX de la
+    FPGA y el pin~30 su RX~\cite{seguimiento}. Queda confirmarlo en la placa; si no responde, se
+    intercambian los pines 24 y 30 en el \sig{.qsf}.
+  \item \textbf{Nivel del selector}: se supone que el nivel 0 del pin~70 significa
+    \enquote{manual} (parámetro \sig{SEL_MANUAL_NIVEL} igual a 0). Se ajusta con el parámetro si resulta al revés.
+  \item \textbf{Pin 73}: la serigrafía de la placa mínima lo marca \enquote{RST/73}. Si ese pin
+    tiene un circuito de reinicio o un pulsador en la placa mínima, la entrada \sig{S_DIF4}
+    (canal~C4 por defecto) no funcionará correctamente y habrá que cambiar su fuente.
+  \item \textbf{Ancho de banda de las entradas}: los desplazadores 2N7002 con resistencias de
+    \SI{10}{\kilo\ohm} limitan el tiempo de subida de las rutas de \SI{5}{\volt}.
+\end{enumerate}
+
+Resultado en la placa~\cite{seguimiento}: el supuesto~1 quedó confirmado (TX en el pin~24 y RX
+en el~30, sección~\ref{sec:placa_cambios}). Los pulsadores y el selector funcionaron en la prueba
+de botones, pero las fuentes no registran de forma explícita qué nivel del selector corresponde
+a \enquote{manual}. \pendiente{confirmar por escrito el nivel del selector (supuesto~2), probar la
+entrada del pin~73 (supuesto~3) y medir el ancho de banda de las rutas de \SI{5}{\volt}
+(supuesto~4)}
+
+\section{Bus \texorpdfstring{I\textsuperscript{2}C}{I2C} del LCD y desplazador de nivel}
+\label{sec:lcd_hw}
+
+El LCD 1602 se maneja con un controlador compatible con el HD44780 al que se accede por un
+expansor de E/S PCF8574 montado en el mismo módulo. El PCF8574 es un esclavo
+I\textsuperscript{2}C: cada byte escrito por el bus aparece en sus ocho salidas P0 a P7. En el
+módulo instalado la dirección es \textbf{0x27} y el mapeo de las salidas es~\cite{especificacion}:
+\begin{center}
+  \begin{tabular}{@{}cccccccc@{}}
+    \toprule
+    P7 & P6 & P5 & P4 & P3 & P2 & P1 & P0 \\
+    \midrule
+    D7 & D6 & D5 & D4 & luz & EN & RW & RS \\
+    \bottomrule
+  \end{tabular}
+\end{center}
+Solo cuatro líneas de datos del HD44780 están conectadas (D4 a D7), así que el controlador se usa
+en modo de 4~bits (sección~\ref{sec:lcd}).
+
+Las dos líneas del bus I\textsuperscript{2}C son de \emph{colector abierto}: cualquier
+dispositivo puede llevarlas a 0, pero ninguno las lleva a 1; el nivel alto lo dan las
+resistencias de \emph{pull-up}. La FPGA respeta esa regla: sus salidas \sig{lcd_sda_io} y
+\sig{lcd_scl_io} solo valen 0 o alta impedancia, y la FPGA lee SDA para recibir el bit de
+reconocimiento (ACK) del PCF8574.
+
+El LCD funciona a \SI{5}{\volt} y la FPGA a \SI{3.3}{\volt}. Cada línea pasa por un 2N7002 (Q7
+en SDA, Q9 en SCL) en la configuración clásica de desplazador bidireccional, con la compuerta a
+\SI{3.3}{\volt} y una \emph{pull-up} de \SI{10}{\kilo\ohm} a cada lado
+(figura~\ref{fig:esq_banco3}):
+\begin{itemize}
+  \item si la FPGA pone 0, la fuente del transistor baja, $V_\text{GS}$ supera el umbral, el
+    transistor conduce y el lado de \SI{5}{\volt} también baja a 0;
+  \item si el LCD pone 0, el diodo interno del transistor baja el lado de \SI{3.3}{\volt} lo
+    suficiente para que el transistor conduzca, y ese lado también llega a 0;
+  \item si nadie pone 0, el transistor no conduce y cada lado sube a su tensión por su
+    \emph{pull-up}: \SI{3.3}{\volt} hacia la FPGA y \SI{5}{\volt} hacia el LCD.
+\end{itemize}
+Por eso la misma línea sirve en los dos sentidos sin señal de dirección, que es lo que exige el
+ACK del I\textsuperscript{2}C.

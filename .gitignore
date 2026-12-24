@@ -1,0 +1,53 @@
+# Quartus: bases de datos y temporales
+db/
+incremental_db/
+*.qws
+*.bak
+*.done
+*.jdi
+*.smsg
+*.rpt
+*.summary
+*.pin
+*.qarlog
+compile.log
+greybox_tmp/
+simulation/
+
+# Salidas de Quartus: solo se suben los archivos para programar
+**/output_files/*
+!**/output_files/*.sof
+!**/output_files/*.pof
+!**/output_files/*.jic
+
+# ModelSim
+work/
+transcript
+*.wlf
+vsim.wlf
+log_tb_*.txt
+
+# LaTeX: temporales (se sube contador.pdf)
+docs/latex/**/*.aux
+docs/latex/*.bbl
+docs/latex/*.bcf
+docs/latex/*.blg
+docs/latex/*.lof
+docs/latex/*.lot
+docs/latex/*.out
+docs/latex/*.log
+docs/latex/*.run.xml
+docs/latex/*.toc
+docs/latex/*.synctex.gz
+
+# Python
+__pycache__/
+*.pyc
+
+# Manuales de terceros (derechos de autor) y archivos de trabajo
+*.pdf
+!docs/latex/contador.pdf
+Schematic_*.zip
+
+# Claude Code: configuración local
+.claude/settings.local.json
